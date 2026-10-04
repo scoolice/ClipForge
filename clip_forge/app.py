@@ -1,0 +1,371 @@
+import os
+import sys
+import json
+import queue as queue_mod
+import threading
+import platform as plat
+
+from flask import (Flask, render_template, jsonify, request, send_from_directory,
+                    redirect, url_for, Response, flash)
+
+import config as cfgmod
+import config_fields
+import db
+from logger import get_logger, tail_log, subscribe, unsubscribe
+import pipeline
+
+app = Flask(__name__)
+app.secret_key = os.environ.get("FLASK_SECRET_KEY") or os.urandom(24).hex()
+CFG = cfgmod.load_config()
+CONN = db.connect(CFG)
+LOGGER = get_logger(CFG, "clip_forge.app")
+
+_run_lock = threading.Lock()
+_config_write_lock = threading.Lock()
+
+
+def _exclusive(fn, *, wait=True, label="job"):
+    """Runs fn under _run_lock so only one pipeline-touching job runs at a time,
+    whether it came from a dashboard button or the scheduler. Two overlapping
+    runs would otherwise pick up the same clips and convert/analyze them twice.
+    With wait=False the job is skipped if something else is already running.
+    """
+    if not _run_lock.acquire(blocking=wait):
+        LOGGER.info(f"{label} skipped - another pipeline job is already running")
+        return
+    try:
+        fn()
+    finally:
+        _run_lock.release()
+
+
+def _in_background(fn, **kwargs):
+    threading.Thread(target=_exclusive, args=(fn,), kwargs=kwargs, daemon=True).start()
+
+
+def counts_full():
+    c = db.counts(CONN)
+    return {
+        "inbox": _pending_inbox_count(),
+        "review": c.get("review", 0),
+        "queue": c.get("queue", 0),
+        "posted": c.get("posted", 0),
+        "rejected": c.get("rejected", 0),
+        "errors": db.error_count(CONN),
+    }
+
+
+def _pending_inbox_count():
+    """Counts inbox files the pipeline hasn't ingested yet. Files that have been
+    processed stay on disk (needed for the Reconvert button) but shouldn't keep
+    inflating this count forever. Failed conversions are already counted on the
+    Review tab and under Errors, so they aren't counted again here.
+    """
+    inbox_dir = CFG["paths"]["inbox"]
+    if not os.path.isdir(inbox_dir):
+        return 0
+    exts = tuple(e.lower() for e in CFG["video"]["allowed_extensions"])
+    status_map = db.filename_status_map(CONN)
+    return sum(1 for fname in os.listdir(inbox_dir)
+               if fname.lower().endswith(exts) and fname not in status_map)
+
+
+@app.route("/")
+def dashboard():
+    return render_template("dashboard.html", counts=counts_full(), cfg=CFG)
+
+
+@app.route("/api/status")
+def api_status():
+    return jsonify({"counts": counts_full(), "log": tail_log(CFG, 60)})
+
+
+@app.route("/api/stream")
+def api_stream():
+    """Server-Sent Events stream: pushes new log lines the instant they're
+    logged, plus a counts snapshot whenever the counts change. Used by the
+    dashboard for real-time updates instead of polling.
+    """
+    def gen():
+        q = subscribe()
+        try:
+            # prime the client with what's already on screen worth of history + current counts
+            yield f"data: {json.dumps({'type': 'counts', 'counts': counts_full()})}\n\n"
+            for line in tail_log(CFG, 60):
+                yield f"data: {json.dumps({'type': 'log', 'line': line})}\n\n"
+
+            last_counts = None
+            while True:
+                try:
+                    line = q.get(timeout=5)
+                    yield f"data: {json.dumps({'type': 'log', 'line': line})}\n\n"
+                except queue_mod.Empty:
+                    pass
+                c = counts_full()
+                if c != last_counts:
+                    last_counts = c
+                    yield f"data: {json.dumps({'type': 'counts', 'counts': c})}\n\n"
+        except GeneratorExit:
+            pass
+        finally:
+            unsubscribe(q)
+
+    return Response(gen(), mimetype="text/event-stream",
+                     headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
+
+
+@app.route("/api/run-pipeline", methods=["POST"])
+def api_run_pipeline():
+    _in_background(lambda: pipeline.run_all(CFG, CONN), label="pipeline run")
+    return jsonify({"ok": True})
+
+
+@app.route("/api/force-post", methods=["POST"])
+def api_force_post():
+    _in_background(lambda: pipeline.run_post(CFG, CONN, force=True), label="force post")
+    return jsonify({"ok": True})
+
+
+@app.route("/api/open-inbox", methods=["POST"])
+def api_open_inbox():
+    path = CFG["paths"]["inbox"]
+    try:
+        if plat.system() == "Windows":
+            os.startfile(path)  # type: ignore[attr-defined]
+        elif plat.system() == "Darwin":
+            os.system(f'open "{path}"')
+        else:
+            os.system(f'xdg-open "{path}"')
+        return jsonify({"ok": True})
+    except Exception as e:  # noqa: BLE001
+        return jsonify({"ok": False, "error": str(e)}), 500
+
+
+@app.route("/clip/<clip_id>/reconvert", methods=["POST"])
+def clip_reconvert(clip_id):
+    import stage1_convert
+    import stage2_analyze
+    import stage3_metadata
+
+    def _run():
+        if not stage1_convert.reconvert_clip(CFG, CONN, clip_id):
+            return
+        # a clip that had never been analyzed comes back as 'converted' - analyze
+        # it now instead of leaving it out of sight until the next scheduled run
+        clip = db.get_clip(CONN, clip_id)
+        if clip and clip["status"] == "converted":
+            stage2_analyze.reanalyze_clip(CFG, CONN, clip_id)
+            stage3_metadata.run(CFG, CONN)
+    _in_background(_run, label="reconvert")
+    return redirect(request.referrer or url_for("review"))
+
+
+@app.route("/clip/<clip_id>/reanalyze", methods=["POST"])
+def clip_reanalyze(clip_id):
+    import stage2_analyze
+    _in_background(lambda: stage2_analyze.reanalyze_clip(CFG, CONN, clip_id), label="re-analyze")
+    return redirect(request.referrer or url_for("review"))
+
+
+@app.route("/review")
+def review():
+    clips = db.list_by_status(CONN, "review")
+    for c in clips:
+        c["flags"] = db.flags(c)
+    return render_template("review.html", clips=clips, counts=counts_full())
+
+
+@app.route("/review/<clip_id>/save", methods=["POST"])
+def review_save(clip_id):
+    db.update_clip(CONN, clip_id,
+                    title=request.form.get("title", ""),
+                    caption=request.form.get("caption", ""),
+                    hashtags=request.form.get("hashtags", ""),
+                    youtube_tags=request.form.get("youtube_tags", ""))
+    return redirect(url_for("review"))
+
+
+@app.route("/review/<clip_id>/approve", methods=["POST"])
+def review_approve(clip_id):
+    clip = db.get_clip(CONN, clip_id)
+    if not clip:
+        return redirect(url_for("review"))
+    if clip.get("error_stage") == "convert" or not clip.get("converted_path") \
+            or not os.path.exists(clip["converted_path"]):
+        LOGGER.warning(f"{clip_id}: can't approve - it has no playable converted video yet, "
+                       "Reconvert it first")
+        return redirect(url_for("review"))
+    # approving is the user's call that the clip is good to go, so any analysis,
+    # caption or posting error flagged on it counts as handled
+    db.update_clip(CONN, clip_id,
+                    title=request.form.get("title", ""),
+                    caption=request.form.get("caption", ""),
+                    hashtags=request.form.get("hashtags", ""),
+                    youtube_tags=request.form.get("youtube_tags", ""),
+                    status="queue", error_message=None, error_stage=None)
+    LOGGER.info(f"{clip_id}: approved from dashboard -> queue")
+    return redirect(url_for("review"))
+
+
+@app.route("/review/<clip_id>/reject", methods=["POST"])
+def review_reject(clip_id):
+    db.update_clip(CONN, clip_id, status="rejected", reject_reason="manually rejected from dashboard")
+    LOGGER.info(f"{clip_id}: manually rejected from dashboard")
+    return redirect(url_for("review"))
+
+
+@app.route("/review/<clip_id>/regenerate", methods=["POST"])
+def review_regenerate(clip_id):
+    import stage3_metadata
+    clip = db.get_clip(CONN, clip_id)
+    if clip:
+        db.update_clip(CONN, clip_id, title=None)
+
+        _in_background(lambda: stage3_metadata.run(CFG, CONN), label="regenerate captions")
+    return redirect(url_for("review"))
+
+
+@app.route("/queue")
+def queue():
+    clips = db.list_by_status(CONN, "queue")
+    return render_template("queue.html", clips=clips, counts=counts_full())
+
+
+@app.route("/rejected")
+def rejected():
+    clips = db.list_by_status(CONN, "rejected")
+    return render_template("rejected.html", clips=clips, counts=counts_full())
+
+
+@app.route("/rejected/<clip_id>/restore", methods=["POST"])
+def rejected_restore(clip_id):
+    db.update_clip(CONN, clip_id, status="review", reject_reason=None)
+    LOGGER.info(f"{clip_id}: restored to review")
+    return redirect(url_for("rejected"))
+
+
+@app.route("/posted")
+def posted():
+    clips = db.list_by_status(CONN, "posted", order="posted_at DESC")
+    for c in clips:
+        c["platforms"] = db.platforms(c)
+    return render_template("posted.html", clips=clips, counts=counts_full())
+
+
+@app.route("/settings", methods=["GET"])
+def settings():
+    try:
+        _, raw = cfgmod.load_config_roundtrip()
+        config_fields.ensure_defaults(raw)
+    except Exception as e:  # noqa: BLE001
+        raw = {}
+        flash(f"Could not read config.yaml from disk: {e}", "error")
+    return render_template("settings.html", raw=raw, counts=counts_full(),
+                            fields=config_fields.FIELDS, tabs=config_fields.TABS,
+                            get=config_fields.get_nested)
+
+
+@app.route("/settings/save", methods=["POST"])
+def settings_save():
+    global CFG
+    from stage2_analyze import validate_model_name
+
+    errors = []
+    updates = {}  # path -> parsed value, only committed if everything validates
+
+    for path, ftype, _tab, _default in config_fields.FIELDS:
+        if ftype == "bool":
+            updates[path] = path in request.form
+            continue
+        raw_val = request.form.get(path, "")
+        try:
+            updates[path] = config_fields.coerce(raw_val, ftype)
+        except ValueError:
+            errors.append(f"'{path}': {raw_val!r} is not a valid number")
+
+    # extra validation beyond basic type parsing, for fields with known real-world constraints
+    if not errors:
+        try:
+            validate_model_name(updates["gemini.model"])
+        except RuntimeError as e:
+            errors.append(str(e))
+        for m in updates["gemini.fallback_models"]:
+            try:
+                validate_model_name(m)
+            except RuntimeError as e:
+                errors.append(f"Fallback model: {e}")
+        if updates["video.trim_strategy"] not in ("start", "middle"):
+            errors.append("Trim strategy must be 'start' or 'middle'")
+        if updates["video.overlay_position"] not in ("top-left", "top-right", "bottom-left", "bottom-right"):
+            errors.append("Overlay position must be one of the four corners")
+        if not (1 <= updates["pipeline.port"] <= 65535):
+            errors.append("Server port must be between 1 and 65535")
+        try:
+            from zoneinfo import ZoneInfo
+            ZoneInfo(updates["posting.timezone"])
+        except Exception:  # noqa: BLE001
+            errors.append(f"'{updates['posting.timezone']}' is not a recognized timezone "
+                           "(e.g. 'America/New_York', 'Europe/London', 'UTC')")
+
+    if errors:
+        for e in errors:
+            flash(e, "error")
+        return redirect(url_for("settings"))
+
+    with _config_write_lock:
+        try:
+            if os.path.exists(cfgmod.CONFIG_PATH):
+                with open(cfgmod.CONFIG_PATH, "r", encoding="utf-8") as f:
+                    backup = f.read()
+                with open(cfgmod.CONFIG_PATH + ".bak", "w", encoding="utf-8", newline="") as f:
+                    f.write(backup)
+        except Exception:  # noqa: BLE001
+            pass  # backup is best-effort, don't block the real save over it
+
+        try:
+            yaml_rt, data = cfgmod.load_config_roundtrip()
+            for path, value in updates.items():
+                config_fields.set_nested(data, path, value)
+            cfgmod.save_config_roundtrip(yaml_rt, data)
+            CFG = cfgmod.load_config()
+        except Exception as e:  # noqa: BLE001
+            flash(f"Failed to save or reload config.yaml: {e}", "error")
+            return redirect(url_for("settings"))
+
+    LOGGER.info("config.yaml updated via the dashboard Settings page")
+    flash("Saved and reloaded. Most settings apply immediately - paths, server host/port, "
+          "and Discord settings need a restart to take effect.", "success")
+    return redirect(url_for("settings"))
+
+
+@app.route("/media/converted/<path:fname>")
+def media_converted(fname):
+    return send_from_directory(CFG["paths"]["converted"], fname)
+
+
+@app.route("/media/thumb/<path:fname>")
+def media_thumb(fname):
+    return send_from_directory(CFG["paths"]["thumbnails"], fname)
+
+
+if __name__ == "__main__":
+    from apscheduler.schedulers.background import BackgroundScheduler
+    from discord_watcher import start_discord_watcher
+
+    scheduler = BackgroundScheduler(timezone=CFG["posting"].get("timezone", "UTC"))
+    # the scheduled pipeline run is skipped if a manual one is already going (it's
+    # doing the same work), but the daily post waits its turn so it never gets lost
+    scheduler.add_job(lambda: _exclusive(lambda: pipeline.run_all(CFG, CONN), wait=False,
+                                         label="scheduled pipeline run"),
+                       "interval", minutes=CFG["pipeline"]["run_interval_minutes"], id="pipeline_run")
+    hh, mm = CFG["posting"]["daily_time"].split(":")
+    scheduler.add_job(lambda: _exclusive(lambda: pipeline.run_post(CFG, CONN), label="daily post"),
+                       "cron", hour=int(hh), minute=int(mm), id="daily_post",
+                       misfire_grace_time=3600)
+    scheduler.start()
+
+    start_discord_watcher(CFG)
+
+    LOGGER.info(f"Clip Forge starting on http://{CFG['pipeline']['host']}:{CFG['pipeline']['port']}")
+    app.run(host=CFG["pipeline"]["host"], port=CFG["pipeline"]["port"], debug=False,
+            use_reloader=False, threaded=True)

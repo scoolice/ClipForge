@@ -1,0 +1,225 @@
+# Clip Forge
+
+A local pipeline that watches a folder for raw gameplay clips, converts them to
+vertical 1080x1920 / 30fps / loudness-normalized 30-90s clips, sends them to Gemini
+for a content/quality/copyright/profanity check, auto-generates titles/captions/
+hashtags/tags, and gives you a review dashboard before anything goes out — plus
+scheduled auto-posting to YouTube, Facebook, Instagram, TikTok, and Twitter/X.
+
+## 1. Prerequisites
+
+- **Python 3.10+**
+- **ffmpeg** on your PATH — download from https://ffmpeg.org/download.html (Windows:
+  grab a build, add its `bin` folder to PATH, confirm with `ffmpeg -version` in a
+  new terminal).
+- A **Google AI Studio** API key for Gemini (free tier works): https://aistudio.google.com/apikey
+
+## 2. Install
+
+```
+cd clip_forge
+python -m venv venv
+venv\Scripts\activate        (Windows)   or   source venv/bin/activate   (Mac/Linux)
+pip install -r requirements.txt
+```
+
+Or on Windows, just double-click **run.bat** — it creates the venv and installs
+dependencies for you automatically every time.
+
+## 3. Configure
+
+Two ways to change settings:
+- **Dashboard (recommended)**: run the app, open **Settings**, and edit values across the
+  Video / AI / Metadata / Posting / Discord / Paths & Server tabs. Saves apply immediately
+  for most settings (paths, server host/port, and Discord need a restart) and keep your
+  `config.yaml` comments intact.
+- **Directly**: open `config.yaml` in a text editor. Same file either way.
+
+Key things to set before your first run:
+- `paths.inbox` — where you drop raw clips (defaults to `./data/inbox`)
+- `video.*` — duration window, target resolution/fps, optional logo overlay
+- `gemini.*` — model name and auto-reject thresholds
+- `metadata.game_context` — optional fallback; Clip Forge detects the game per clip automatically
+- `posting.*` — leave `dry_run: true` until you've wired up real platform credentials
+
+Set your Gemini key as an environment variable before running. The easiest way is a
+`.env` file: copy `.env.example` to `.env` in the project root and fill in your key.
+```
+GEMINI_API_KEY=your-key-here
+```
+(Alternatively, set it as a real system environment variable - `setx GEMINI_API_KEY "your-key"`
+on Windows - but a `.env` file avoids PATH/session quirks and is the recommended way.)
+
+**Important:** the key itself goes in `.env`, never in `config.yaml` or the Settings page.
+The `gemini.api_key_env` field should stay as the text `"GEMINI_API_KEY"` — that's the
+*name* of the variable to look up, not the key itself. This applies to every platform
+below too: credentials always go in `.env`, never typed into a settings field.
+
+## 4. Run it
+
+```
+python app.py
+```
+Then open **http://127.0.0.1:5151**. Drop video files into the inbox folder (or
+click "Open Inbox Folder" on the dashboard), then click **Run Pipeline Now** —
+or just wait, it auto-runs every `pipeline.run_interval_minutes` (default hourly).
+
+Clips that pass analysis land on the **Review** tab where you edit the
+title/caption/hashtags/tags and click **Approve** (moves to Queue) or **Reject**.
+Approved clips post automatically once a day at `posting.daily_time`, or click
+**Force Post Now** to post immediately.
+
+## 5. Connecting real posting accounts
+
+Each platform has real API requirements — these aren't optional config, they're how the
+platforms work. Toggle each one on in **Settings → Posting** once you've completed its
+setup below, and keep `posting.dry_run` on until you've smoke-tested a real post.
+
+### YouTube
+
+1. In [Google Cloud Console](https://console.cloud.google.com/), create a project and
+   enable the **YouTube Data API v3**.
+2. Create OAuth client credentials of type **Desktop app**. Download the JSON file and
+   save it as `poster/youtube_client_secret.json` (this file is gitignored — never share it).
+3. Turn on YouTube in **Settings → Posting → Accounts**, then run the pipeline. The first
+   time it tries to post, a browser window opens asking you to log into the YouTube channel
+   you want to post to. This creates `poster/youtube_token.json` so future posts don't need
+   you to log in again.
+
+No environment variables needed for YouTube — the two JSON files above handle auth.
+
+### Twitter / X
+
+1. Create a developer app at [developer.twitter.com](https://developer.twitter.com/).
+   You need at least **Elevated** access or a paid API tier — the free tier can't upload video.
+2. Generate an API key/secret and an access token/secret, both with read+write permissions.
+3. Add these to your `.env` file:
+   ```
+   TWITTER_API_KEY=
+   TWITTER_API_SECRET=
+   TWITTER_ACCESS_TOKEN=
+   TWITTER_ACCESS_SECRET=
+   ```
+4. Turn on Twitter/X in **Settings → Posting → Accounts**.
+
+### Facebook
+
+1. Create a Meta app at [developers.facebook.com](https://developers.facebook.com/) and
+   add the **Facebook Login** product.
+2. Generate a long-lived Page access token for the Facebook Page you want to post to.
+3. Add to `.env`:
+   ```
+   META_PAGE_ID=
+   META_PAGE_ACCESS_TOKEN=
+   ```
+4. Turn on Facebook in **Settings → Posting → Accounts**.
+
+### Instagram
+
+1. Same Meta app as Facebook, plus the **Instagram Graph API** product.
+2. Link an Instagram **Business or Creator** account to that Facebook Page.
+3. Add to `.env` (in addition to `META_PAGE_ACCESS_TOKEN` above):
+   ```
+   META_IG_USER_ID=
+   META_PUBLIC_VIDEO_URL_BASE=
+   ```
+4. Turn on Instagram in **Settings → Posting → Accounts**.
+
+**Important limitation:** Instagram's API requires the video to be reachable at a public
+URL at the moment it publishes. Since Clip Forge runs locally, `META_PUBLIC_VIDEO_URL_BASE`
+needs to point at somewhere your converted clips are actually publicly reachable (e.g. an
+S3/Cloudflare R2 bucket you sync clips to) — a bare local server won't work for this one
+platform specifically.
+
+### TikTok
+
+1. Register an app at [developers.tiktok.com](https://developers.tiktok.com/) and apply
+   for the **Content Posting API** scope (`video.publish`).
+2. Complete TikTok's OAuth flow for the creator's account to get an access token. Add to `.env`:
+   ```
+   TIKTOK_ACCESS_TOKEN=
+   ```
+3. Turn on TikTok in **Settings → Posting → Accounts**.
+
+**Important limitation:** until TikTok audits and approves your app for direct public
+posting, uploads land as a **private draft** in the creator's TikTok inbox rather than
+posting publicly. This is a TikTok platform restriction, not something Clip Forge can
+bypass — whoever owns the TikTok account still has to open the app and tap "Post" on
+their phone for each draft while your app is unaudited.
+
+### Quick reference
+
+| Platform | Credentials location | Notes |
+|---|---|---|
+| YouTube | `poster/youtube_client_secret.json` + `poster/youtube_token.json` | One-time browser login |
+| Twitter/X | `.env` | Needs paid/Elevated API tier |
+| Facebook | `.env` | Long-lived Page token |
+| Instagram | `.env` | Needs a public URL for the video file |
+| TikTok | `.env` | Posts as draft until app is audited |
+
+Each `poster/*.py` file also has these steps in its own docstring if you need to double-check anything.
+
+## 6. Auto-importing clips from Discord
+
+Clip Forge can watch a Discord channel and automatically pull in any video someone posts
+there, straight into the inbox — no manual downloading/saving.
+
+1. Go to the [Discord Developer Portal](https://discord.com/developers/applications) →
+   **New Application**.
+2. **Bot** tab → enable **MESSAGE CONTENT INTENT** under Privileged Gateway Intents.
+3. **Bot** tab → **Reset Token** → add it to `.env`:
+   ```
+   DISCORD_BOT_TOKEN=
+   ```
+4. **OAuth2 → URL Generator** → check scope **bot**, permissions **View Channel** and
+   **Read Message History** → open the generated URL and invite the bot to your server.
+5. In Discord: **User Settings → Advanced** → enable **Developer Mode**, then right-click
+   the channel you want watched → **Copy Channel ID**.
+6. In **Settings → Discord** (dashboard) or `config.yaml`, turn it on and paste in the
+   channel ID.
+7. Restart Clip Forge (Discord settings need a full restart, unlike most other settings).
+   Check **Recent Activity** on the dashboard for `discord: connected as ...` to confirm
+   it's working.
+
+On startup it backfills recent videos from channel history (so nothing posted while Clip
+Forge was offline gets missed), then watches live for new posts. Full setup notes are also
+in `discord_watcher.py`.
+
+**Links, not just uploaded files:** by default (`discord.watch_links: true`), the bot also
+tries to download videos from links posted in the channel — YouTube, Twitter/X, Streamable,
+Medal.tv, Twitch clips, direct video URLs, and hundreds of other sites, via
+[yt-dlp](https://github.com/yt-dlp/yt-dlp). Run `pip install -U yt-dlp` to enable this (it's
+optional — file attachments work without it). Links that don't point to a video are silently
+skipped, which is expected since most links people post in a chat aren't clips.
+
+## 7. Project layout
+
+```
+app.py                 Flask dashboard/review/queue/settings UI
+discord_watcher.py      Optional: watches a Discord channel and auto-imports video attachments
+pipeline.py             CLI + orchestrator: python pipeline.py run_all | post [--force]
+stage1_convert.py       ffmpeg conversion (trim, vertical crop, fps, loudnorm)
+stage2_analyze.py       Gemini quality/copyright/profanity analysis + auto-reject
+stage3_metadata.py      Gemini title/caption/hashtags/tags generation
+poster/                 One module per platform + the dispatcher
+templates/, static/     Dashboard UI
+config.yaml             All settings
+data/                   inbox, converted clips, thumbnails, logs, sqlite db
+```
+
+## 8. Command line
+
+```
+python pipeline.py run_all      # run convert -> analyze -> metadata once
+python pipeline.py post         # post the oldest queued clip (respects posting.enabled)
+python pipeline.py post --force # post even if posting.enabled is false
+```
+
+## Notes / limitations
+
+- The "highlight" trimming is currently simple (start-of-clip or middle, per
+  `video.trim_strategy`) — it doesn't detect the most exciting moment. If you want
+  smarter clipping, that'd be a stage 1.5 using Gemini to pick the best window
+  before converting.
+- Gemini video analysis costs API usage per clip — check current pricing at
+  ai.google.dev/pricing.

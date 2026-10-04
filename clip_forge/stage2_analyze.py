@@ -1,0 +1,302 @@
+"""Stage 2: send each converted clip to Gemini for content analysis:
+ - quality/action score 0-10
+ - copyrighted music detection
+ - risky/NSFW voice-chat or swearing detection
+ - a short factual description (fed into stage 3 for metadata generation)
+Auto-rejects clips that fail the configured thresholds.
+"""
+import os
+import json
+import time
+import re
+
+import db
+from logger import get_logger
+
+ANALYSIS_PROMPT = """You are reviewing a short vertical gameplay clip before it is posted to social media.
+Watch the video and respond with ONLY a JSON object (no markdown fences, no extra text) with this exact shape:
+
+{
+  "game": "<the specific video game being played, e.g. 'Rust', 'Counter-Strike 2', 'Fortnite', 'Valorant', 'Minecraft' - your best guess from the HUD, UI, weapons, character models, and gameplay shown. Use an empty string only if you genuinely cannot tell.>",
+  "score": <integer 0-10, how entertaining/postable the clip is - action, a funny moment, a clean kill, a satisfying build, etc>,
+  "music_detected": <true/false - is there recognizable copyrighted background music (radio, licensed song) playing>,
+  "voice_risky": <true/false - does any voice chat contain swearing, slurs, or brand-unsafe language>,
+  "dark_footage": <true/false - is the footage too dark/hard to see>,
+  "description": "<one or two factual sentences describing what happens in the clip, in third person, no opinions>"
+}
+
+Score guidance: 0-3 boring/nothing happens, 4-6 mildly interesting, 7-8 solid clip, 9-10 exceptional/highlight-reel worthy.
+"""
+
+
+def _looks_like_a_raw_key_not_a_var_name(s):
+    # Environment variable names are conventionally UPPER_SNAKE_CASE (letters, digits,
+    # underscore, starting with a letter). If it contains lowercase letters, dots, or
+    # dashes, it's almost certainly an actual API key value pasted where a variable
+    # *name* belongs.
+    return not re.fullmatch(r"[A-Z][A-Z0-9_]*", s or "")
+
+
+def _client(cfg):
+    from google import genai
+    env_var_name = cfg["gemini"]["api_key_env"]
+
+    if _looks_like_a_raw_key_not_a_var_name(env_var_name):
+        raise RuntimeError(
+            f"config.yaml's gemini.api_key_env is set to '{env_var_name}', which looks like an "
+            "actual API key rather than an environment variable name. Fix config.yaml so "
+            "api_key_env is back to \"GEMINI_API_KEY\", and instead put the real key in a .env "
+            "file (GEMINI_API_KEY=your-key-here) in the project root, or in a system environment "
+            "variable. If that value is a real key, it's now been exposed - regenerate it at "
+            "https://aistudio.google.com/apikey."
+        )
+
+    api_key = os.environ.get(env_var_name)
+    if not api_key:
+        raise RuntimeError(
+            f"Environment variable {env_var_name} is not set. Get a key from Google AI Studio "
+            "(https://aistudio.google.com/apikey) and either add it to a .env file in the "
+            f"project root as {env_var_name}=your-key-here, or set it as a system environment "
+            "variable, then restart Clip Forge."
+        )
+    return genai.Client(api_key=api_key)
+
+
+_MODEL_NAME_RE = re.compile(r"[a-z0-9]+(?:[.\-][a-z0-9]+)*")
+
+
+def validate_model_name(model):
+    """Fail fast with a clear, self-diagnosing message if the configured model
+    string isn't a plausible Gemini model id - e.g. it has whitespace, a
+    'models/' prefix, uppercase letters, or other stray characters that would
+    otherwise only surface as a cryptic 'unexpected model name format' from
+    the API itself.
+    """
+    if not model or not _MODEL_NAME_RE.fullmatch(model):
+        raise RuntimeError(
+            f"config.yaml's gemini.model is set to {model!r}, which doesn't look like a "
+            "valid Gemini model id (expected something like 'gemini-3.6-flash' - lowercase "
+            "letters, digits, dots and dashes only, no 'models/' prefix, no quotes, spaces, "
+            "or newlines). Open config.yaml, fix the gemini.model value, save it, and "
+            "restart Clip Forge."
+        )
+
+
+TRANSIENT_HTTP_CODES = {429, 500, 502, 503, 504}
+
+
+def _extract_status_code(e):
+    # google-genai errors usually carry the code as an attribute, but we also
+    # fall back to sniffing it out of the string repr of the error dict.
+    code = getattr(e, "code", None)
+    if isinstance(code, int):
+        return code
+    m = re.search(r"'code':\s*(\d+)", str(e))
+    return int(m.group(1)) if m else None
+
+
+def call_with_retry(fn, *, max_retries, backoff_seconds, logger, context):
+    """Calls fn() and retries with exponential backoff if it fails with a
+    transient error (429/500/502/503/504 - rate limits and temporary server
+    overload). Non-transient errors (400 bad request, 401/403 auth, 404 not
+    found, etc) are raised immediately since retrying won't fix them.
+    """
+    attempt = 0
+    while True:
+        try:
+            return fn()
+        except Exception as e:  # noqa: BLE001
+            code = _extract_status_code(e)
+            attempt += 1
+            if code in TRANSIENT_HTTP_CODES and attempt <= max_retries:
+                wait = backoff_seconds * (2 ** (attempt - 1))
+                logger.warning(
+                    f"{context}: transient error ({code}), retrying in {wait:.0f}s "
+                    f"(attempt {attempt}/{max_retries})..."
+                )
+                time.sleep(wait)
+                continue
+            raise
+
+
+def is_transient(e):
+    return _extract_status_code(e) in TRANSIENT_HTTP_CODES
+
+
+def call_with_model_fallback(fn_for_model, models, *, max_retries, backoff_seconds, logger, context):
+    """Tries each model in `models` (in order) using call_with_retry. If a model's
+    retries are exhausted and the last error is still transient (429/5xx), moves on
+    to the next configured model instead of failing outright - this covers real
+    situations where one specific model is degraded/overloaded for an extended
+    period (hours) while other models are healthy. Non-transient errors (bad
+    request, auth, etc) are raised immediately without trying other models, since
+    those indicate a config/code problem that no amount of model-hopping will fix.
+    """
+    last_err = None
+    for i, model in enumerate(models):
+        try:
+            return call_with_retry(
+                lambda m=model: fn_for_model(m),
+                max_retries=max_retries, backoff_seconds=backoff_seconds,
+                logger=logger, context=f"{context} (model={model})",
+            )
+        except Exception as e:  # noqa: BLE001
+            last_err = e
+            is_last_model = i == len(models) - 1
+            if not is_transient(e) or is_last_model:
+                raise
+            logger.warning(
+                f"{context}: model '{model}' still failing after retries, "
+                f"falling back to next configured model '{models[i + 1]}'..."
+            )
+    raise last_err
+
+
+def analyze_clip(cfg, client, video_path, logger=None):
+    gcfg = cfg["gemini"]
+    models = [gcfg["model"]] + list(gcfg.get("fallback_models") or [])
+    for m in models:
+        validate_model_name(m)
+    max_retries = gcfg.get("max_retries", 3)
+    backoff = gcfg.get("retry_backoff_seconds", 5)
+    logger = logger or get_logger(cfg, "clip_forge.stage2")
+
+    uploaded = call_with_retry(
+        lambda: client.files.upload(file=video_path),
+        max_retries=max_retries, backoff_seconds=backoff, logger=logger, context="file upload",
+    )
+    # wait for the file to finish processing on Google's side
+    while uploaded.state.name == "PROCESSING":
+        time.sleep(2)
+        uploaded = client.files.get(name=uploaded.name)
+    if uploaded.state.name == "FAILED":
+        raise RuntimeError("Gemini file upload failed")
+
+    try:
+        resp = call_with_model_fallback(
+            lambda m: client.models.generate_content(model=m, contents=[uploaded, ANALYSIS_PROMPT]),
+            models, max_retries=max_retries, backoff_seconds=backoff,
+            logger=logger, context="generate_content",
+        )
+    except Exception as e:  # noqa: BLE001
+        raise RuntimeError(f"Gemini generate_content failed for model(s) {models!r}: {e}") from e
+
+    text = resp.text.strip()
+    if text.startswith("```"):
+        text = text.strip("`")
+        text = text.split("\n", 1)[1] if "\n" in text else text
+        if text.lower().startswith("json"):
+            text = text[4:]
+    return json.loads(text)
+
+
+def _analyze_and_store(cfg, conn, client, clip, logger):
+    """Runs Gemini analysis for one clip and writes the outcome to the DB.
+    Used both by the automatic pipeline run() and the manual "Re-analyze" button.
+
+    On success: stores score/flags/description, clears any prior analysis error,
+    and moves the clip to 'review' or 'rejected' based on the configured thresholds.
+
+    On failure: the clip stays visible with status='review' and error_stage='analyze',
+    so it shows up on the Review tab (with its already-converted video playable)
+    flagged as "Analysis failed: ..." instead of disappearing. From there it can be
+    manually re-analyzed.
+    """
+    clip_id = clip["id"]
+    gcfg = cfg["gemini"]
+    try:
+        logger.info(f"{clip_id}: uploading to Gemini (model={gcfg['model']!r})...")
+        result = analyze_clip(cfg, client, clip["converted_path"], logger=logger)
+
+        score = int(result.get("score", 0))
+        music = bool(result.get("music_detected", False))
+        voice = bool(result.get("voice_risky", False))
+        dark = bool(result.get("dark_footage", False))
+        desc = result.get("description", "")
+        game = (result.get("game") or "").strip()
+
+        flags = {"music": music, "voice": voice, "dark_footage": dark}
+        logger.info(f"{clip_id}: score {score}/10, game={game!r}, flags music={music} voice={voice} dark={dark}")
+
+        reasons = []
+        if score < gcfg["reject_below_score"]:
+            reasons.append(f"low quality score ({score}/10)")
+        if music and gcfg["reject_on_music"]:
+            reasons.append("music detected (copyright risk)")
+        if voice and gcfg["reject_on_risky_voice"]:
+            reasons.append("voice chat flagged as risky for the brand")
+
+        # only clear an analysis error - a failed post or caption generation
+        # still needs attention even if the clip re-analyzes fine
+        error_fields = {"error_message": None, "error_stage": None}             if clip.get("error_stage") == "analyze" else {}
+        db.update_clip(conn, clip_id, score=score, flags_json=json.dumps(flags),
+                        description=desc, game=game, **error_fields)
+
+        if reasons:
+            reason = "; ".join(reasons)
+            db.update_clip(conn, clip_id, status="rejected", reject_reason=reason)
+            logger.warning(f"REJECTED {clip_id}: {reason}")
+        else:
+            db.update_clip(conn, clip_id, status="review", reject_reason=None)
+        return True
+    except Exception as e:  # noqa: BLE001
+        _mark_analyze_failed(conn, clip_id, str(e))
+        logger.error(f"{clip_id}: analysis failed - {e}")
+        return False
+
+
+def _mark_analyze_failed(conn, clip_id, err):
+    db.update_clip(conn, clip_id, status="review", error_message=err, error_stage="analyze")
+
+
+def reanalyze_clip(cfg, conn, clip_id):
+    """Manually re-run analysis for one specific clip - used by the dashboard's
+    "Re-analyze" button on clips flagged with a prior analysis failure (or on
+    any clip, if you just want a second opinion).
+    """
+    logger = get_logger(cfg, "clip_forge.stage2")
+    clip = db.get_clip(conn, clip_id)
+    if not clip:
+        logger.error(f"reanalyze requested for unknown clip id '{clip_id}'")
+        return False
+    if not clip.get("converted_path") or not os.path.exists(clip["converted_path"]):
+        msg = f"converted video not found at '{clip.get('converted_path')}' - try Reconvert first"
+        logger.error(f"{clip_id}: {msg}")
+        # flagged as a conversion problem, so stage 1 also retries it automatically
+        db.update_clip(conn, clip_id, status="review", error_message=msg, error_stage="convert")
+        return False
+
+    try:
+        client = _client(cfg)
+    except Exception as e:  # noqa: BLE001
+        _mark_analyze_failed(conn, clip_id, str(e))
+        logger.error(f"{clip_id}: re-analysis failed - {e}")
+        return False
+
+    logger.info(f"{clip_id}: re-analyzing (manual)...")
+    return _analyze_and_store(cfg, conn, client, clip, logger)
+
+
+def run(cfg, conn):
+    logger = get_logger(cfg, "clip_forge.stage2")
+    pending = db.list_by_status(conn, "converted", order="created_at ASC")
+    if not pending:
+        return 0
+
+    logger.info(f"analyzing {len(pending)} clip(s)")
+    client = None
+    processed = 0
+
+    for clip in pending:
+        clip_id = clip["id"]
+        if client is None:
+            try:
+                client = _client(cfg)
+            except Exception as e:  # noqa: BLE001
+                _mark_analyze_failed(conn, clip_id, str(e))
+                logger.error(f"{clip_id}: analysis failed - {e}")
+                continue
+        if _analyze_and_store(cfg, conn, client, clip, logger):
+            processed += 1
+
+    return processed

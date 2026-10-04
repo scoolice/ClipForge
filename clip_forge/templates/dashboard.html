@@ -1,0 +1,96 @@
+{% extends "base.html" %}
+{% block content %}
+<div style="display:flex; justify-content:space-between; align-items:flex-start;">
+  <div>
+    <h1>Pipeline Status</h1>
+    <div class="subtle" id="last-refreshed">Last refreshed: just now</div>
+  </div>
+  <div class="actions">
+    <button class="btn" onclick="openInbox()">Open Inbox Folder</button>
+    <button class="btn warn" onclick="runPipeline()">Run Pipeline Now</button>
+    <button class="btn danger" onclick="forcePost()">Force Post Now</button>
+  </div>
+</div>
+
+<div class="stats-grid">
+  <div class="stat-card"><div class="num" id="c-inbox">{{ counts.inbox }}</div><div class="label">INBOX</div></div>
+  <div class="stat-card orange"><div class="num" id="c-review">{{ counts.review }}</div><div class="label">REVIEW</div></div>
+  <div class="stat-card blue"><div class="num" id="c-queue">{{ counts.queue }}</div><div class="label">QUEUE</div></div>
+  <div class="stat-card green"><div class="num" id="c-posted">{{ counts.posted }}</div><div class="label">POSTED</div></div>
+  <div class="stat-card"><div class="num" id="c-rejected">{{ counts.rejected }}</div><div class="label">REJECTED</div></div>
+  <div class="stat-card"><div class="num" id="c-errors">{{ counts.errors }}</div><div class="label">ERRORS</div></div>
+</div>
+
+<div class="next-post">
+  <b>Next post</b> &nbsp; {{ cfg.posting.daily_time }} {{ cfg.posting.timezone }}
+  {% if not cfg.posting.enabled %} &middot; posting disabled{% endif %}
+  {% if cfg.posting.dry_run %} &middot; <span style="color:var(--amber)">dry run mode</span>{% endif %}
+</div>
+
+<h3 style="font-size:14px; color:var(--muted); text-transform:uppercase; letter-spacing:0.05em;">Recent Activity</h3>
+<div class="log-box" id="log-box">Connecting...</div>
+
+<div class="footer-status"><span class="status-dot" id="status-dot"></span><span id="status-text">Clip Forge is running</span></div>
+
+<script>
+function openInbox() {
+  fetch('/api/open-inbox', {method: 'POST'});
+}
+function runPipeline() {
+  fetch('/api/run-pipeline', {method: 'POST'});
+}
+function forcePost() {
+  fetch('/api/force-post', {method: 'POST'});
+}
+
+function classifyLine(line) {
+  if (line.includes('ERROR')) return 'err-line';
+  if (line.includes('WARNING')) return 'warn-line';
+  return '';
+}
+
+function appendLogLine(line) {
+  const box = document.getElementById('log-box');
+  if (box.textContent === 'Connecting...') box.innerHTML = '';
+  const div = document.createElement('div');
+  div.className = classifyLine(line);
+  div.textContent = line;
+  box.appendChild(div);
+  // cap how many lines we keep in the DOM
+  while (box.children.length > 300) box.removeChild(box.firstChild);
+  box.scrollTop = box.scrollHeight;
+  document.getElementById('last-refreshed').textContent = 'Live \u2014 last update ' + new Date().toLocaleTimeString();
+}
+
+function applyCounts(counts) {
+  document.getElementById('c-inbox').textContent = counts.inbox;
+  document.getElementById('c-review').textContent = counts.review;
+  document.getElementById('c-queue').textContent = counts.queue;
+  document.getElementById('c-posted').textContent = counts.posted;
+  document.getElementById('c-rejected').textContent = counts.rejected;
+  document.getElementById('c-errors').textContent = counts.errors;
+}
+
+function connect() {
+  const source = new EventSource('/api/stream');
+  source.onopen = function() {
+    document.getElementById('status-dot').style.background = 'var(--green)';
+    document.getElementById('status-text').textContent = 'Clip Forge is running \u2014 live';
+  };
+  source.onmessage = function(event) {
+    const data = JSON.parse(event.data);
+    if (data.type === 'log') {
+      appendLogLine(data.line);
+    } else if (data.type === 'counts') {
+      applyCounts(data.counts);
+    }
+  };
+  source.onerror = function() {
+    document.getElementById('status-dot').style.background = 'var(--red)';
+    document.getElementById('status-text').textContent = 'Reconnecting...';
+    // EventSource auto-reconnects on its own; nothing else to do here.
+  };
+}
+connect();
+</script>
+{% endblock %}

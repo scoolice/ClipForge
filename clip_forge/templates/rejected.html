@@ -1,0 +1,28 @@
+{% extends "base.html" %}
+{% block content %}
+<h1>Rejected</h1>
+<div class="subtle">{{ clips|length }} clips rejected</div>
+
+<div class="card-grid" style="margin-top:20px;">
+{% for c in clips %}
+  <div class="clip-card">
+    {% if c.thumbnail_path %}<img src="/media/thumb/{{ c.id }}.jpg">{% endif %}
+    <div class="clip-body">
+      <div class="clip-title">{{ c.title or c.original_filename }}</div>
+      <p class="reason">{{ c.reject_reason or c.error_message or '' }}</p>
+      <div class="clip-meta">
+        <span class="duration">Score: {{ c.score or '-' }}/10 &middot; {{ c.updated_at }}</span>
+      </div>
+      <form method="post" action="/rejected/{{ c.id }}/restore" style="display:inline;">
+        <button class="btn warn" type="submit">Restore to Review</button>
+      </form>
+      <form method="post" action="/clip/{{ c.id }}/reconvert" style="display:inline;">
+        <button class="btn" type="submit">Reconvert</button>
+      </form>
+    </div>
+  </div>
+{% else %}
+  <p class="subtle">Nothing rejected.</p>
+{% endfor %}
+</div>
+{% endblock %}

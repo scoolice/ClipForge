@@ -1,0 +1,22 @@
+{% extends "base.html" %}
+{% block content %}
+<h1>Posted</h1>
+<div class="subtle">{{ clips|length }} clips posted</div>
+
+<table class="plain" style="margin-top:20px;">
+  <tr><th>Title</th><th>Posted</th><th>Platforms</th></tr>
+  {% for c in clips %}
+  <tr>
+    <td>{{ c.title or c.original_filename }}</td>
+    <td>{{ c.posted_at }}</td>
+    <td>
+      {% for name, result in c.platforms.items() %}
+        <span class="{{ 'flag-pill none' if result.ok else 'flag-pill' }}" style="margin-right:6px;">{{ name }}</span>
+      {% endfor %}
+    </td>
+  </tr>
+  {% else %}
+  <tr><td colspan="3" class="subtle">Nothing posted yet.</td></tr>
+  {% endfor %}
+</table>
+{% endblock %}

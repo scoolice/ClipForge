@@ -1,0 +1,14 @@
+flask>=3.0
+pyyaml>=6.0
+ruamel.yaml>=0.18               # preserves comments/formatting when the Settings page edits config.yaml
+apscheduler>=3.10
+google-genai>=2.0.0                # older versions don't understand Gemini 3.x model name formats
+discord.py>=2.4                    # only needed if discord.enabled: true in config.yaml
+yt-dlp>=2024.1                      # only needed if discord.watch_links: true in config.yaml
+requests>=2.31
+python-dotenv>=1.0
+
+# Optional, only needed for the platform(s) you actually enable in config.yaml:
+google-api-python-client>=2.100   # YouTube
+google-auth-oauthlib>=1.2         # YouTube OAuth
+tweepy>=4.14                      # Twitter/X

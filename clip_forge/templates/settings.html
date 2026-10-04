@@ -1,0 +1,233 @@
+{% extends "base.html" %}
+{% block content %}
+<h1>Settings</h1>
+<div class="subtle">Comments and formatting in config.yaml are preserved when you save.</div>
+
+{% with messages = get_flashed_messages(with_categories=true) %}
+  {% if messages %}
+    {% for category, message in messages %}
+      <div class="flash-msg {{ 'flash-error' if category == 'error' else 'flash-success' }}">{{ message }}</div>
+    {% endfor %}
+  {% endif %}
+{% endwith %}
+
+<div class="tabs">
+  {% for tab_id, tab_label in tabs %}
+    <button type="button" class="tab-btn{{ ' active' if loop.first else '' }}" data-tab="{{ tab_id }}">{{ tab_label }}</button>
+  {% endfor %}
+</div>
+
+<form method="post" action="/settings/save">
+
+  {# ---------------- VIDEO ---------------- #}
+  <div class="tab-panel" data-tab-panel="video">
+    <div class="settings-section">
+      <h3>Duration &amp; Trim</h3>
+      <div class="field-row">
+        <div><label class="field-label">Min duration (seconds)</label>
+          <input type="text" name="video.min_duration_seconds" value="{{ get(raw, 'video.min_duration_seconds') }}"></div>
+        <div><label class="field-label">Max duration (seconds)</label>
+          <input type="text" name="video.max_duration_seconds" value="{{ get(raw, 'video.max_duration_seconds') }}"></div>
+      </div>
+      <label class="field-label">Trim strategy (if source is longer than max duration)</label>
+      <select name="video.trim_strategy">
+        {% set cur = get(raw, 'video.trim_strategy') %}
+        <option value="start" {{ 'selected' if cur == 'start' }}>Take from the start</option>
+        <option value="middle" {{ 'selected' if cur == 'middle' }}>Take from the middle</option>
+      </select>
+    </div>
+
+    <div class="settings-section">
+      <h3>Output Format</h3>
+      <div class="field-row">
+        <div><label class="field-label">Width (px)</label>
+          <input type="text" name="video.target_width" value="{{ get(raw, 'video.target_width') }}"></div>
+        <div><label class="field-label">Height (px)</label>
+          <input type="text" name="video.target_height" value="{{ get(raw, 'video.target_height') }}"></div>
+        <div><label class="field-label">Frame rate (fps)</label>
+          <input type="text" name="video.target_fps" value="{{ get(raw, 'video.target_fps') }}"></div>
+      </div>
+      <label class="field-label">Allowed source file extensions (comma separated)</label>
+      <input type="text" name="video.allowed_extensions" value="{{ get(raw, 'video.allowed_extensions') | join(', ') }}">
+    </div>
+
+    <div class="settings-section">
+      <h3>Audio Loudness</h3>
+      <div class="checkbox-row"><input type="checkbox" name="video.audio_loudnorm" {{ 'checked' if get(raw, 'video.audio_loudnorm') }}> Normalize audio loudness</div>
+      <div class="field-row">
+        <div><label class="field-label">Target loudness (LUFS)</label>
+          <input type="text" name="video.audio_loudnorm_i" value="{{ get(raw, 'video.audio_loudnorm_i') }}"></div>
+        <div><label class="field-label">True peak ceiling (dBTP)</label>
+          <input type="text" name="video.audio_loudnorm_tp" value="{{ get(raw, 'video.audio_loudnorm_tp') }}"></div>
+        <div><label class="field-label">Loudness range</label>
+          <input type="text" name="video.audio_loudnorm_lra" value="{{ get(raw, 'video.audio_loudnorm_lra') }}"></div>
+      </div>
+      <p class="subtle">Lower (more negative) target loudness = quieter output. -20 is moderate, -23 is broadcast-standard (quieter).</p>
+    </div>
+
+    <div class="settings-section">
+      <h3>Watermark / Overlay (optional)</h3>
+      <label class="field-label">Overlay image path (leave blank to disable)</label>
+      <input type="text" name="video.overlay_image" value="{{ get(raw, 'video.overlay_image') or '' }}">
+      <div class="field-row">
+        <div><label class="field-label">Position</label>
+          <select name="video.overlay_position">
+            {% set pos = get(raw, 'video.overlay_position') %}
+            <option value="top-left" {{ 'selected' if pos == 'top-left' }}>Top left</option>
+            <option value="top-right" {{ 'selected' if pos == 'top-right' }}>Top right</option>
+            <option value="bottom-left" {{ 'selected' if pos == 'bottom-left' }}>Bottom left</option>
+            <option value="bottom-right" {{ 'selected' if pos == 'bottom-right' }}>Bottom right</option>
+          </select></div>
+        <div><label class="field-label">Margin (px)</label>
+          <input type="text" name="video.overlay_margin" value="{{ get(raw, 'video.overlay_margin') }}"></div>
+      </div>
+    </div>
+  </div>
+
+  {# ---------------- GEMINI ---------------- #}
+  <div class="tab-panel" data-tab-panel="gemini" style="display:none;">
+    <div class="settings-section">
+      <h3>Model</h3>
+      <label class="field-label">API key environment variable name</label>
+      <input type="text" name="gemini.api_key_env" value="{{ get(raw, 'gemini.api_key_env') }}">
+      <label class="field-label">Primary model</label>
+      <input type="text" name="gemini.model" value="{{ get(raw, 'gemini.model') }}">
+      <label class="field-label">Fallback models, in order (comma separated)</label>
+      <input type="text" name="gemini.fallback_models" value="{{ get(raw, 'gemini.fallback_models') | join(', ') }}">
+      <p class="subtle">Used automatically if the primary model returns repeated errors after retries are exhausted.</p>
+    </div>
+
+    <div class="settings-section">
+      <h3>Auto-reject Thresholds</h3>
+      <label class="field-label">Reject if quality score below (0-10)</label>
+      <input type="text" name="gemini.reject_below_score" value="{{ get(raw, 'gemini.reject_below_score') }}">
+      <div class="checkbox-row"><input type="checkbox" name="gemini.reject_on_music" {{ 'checked' if get(raw, 'gemini.reject_on_music') }}> Reject if copyrighted music is detected</div>
+      <div class="checkbox-row"><input type="checkbox" name="gemini.reject_on_risky_voice" {{ 'checked' if get(raw, 'gemini.reject_on_risky_voice') }}> Reject if voice chat is flagged as risky/sweary</div>
+    </div>
+
+    <div class="settings-section">
+      <h3>Reliability</h3>
+      <div class="field-row">
+        <div><label class="field-label">Request timeout (seconds)</label>
+          <input type="text" name="gemini.request_timeout_seconds" value="{{ get(raw, 'gemini.request_timeout_seconds') }}"></div>
+        <div><label class="field-label">Max retries</label>
+          <input type="text" name="gemini.max_retries" value="{{ get(raw, 'gemini.max_retries') }}"></div>
+        <div><label class="field-label">Retry backoff (seconds)</label>
+          <input type="text" name="gemini.retry_backoff_seconds" value="{{ get(raw, 'gemini.retry_backoff_seconds') }}"></div>
+      </div>
+    </div>
+  </div>
+
+  {# ---------------- METADATA ---------------- #}
+  <div class="tab-panel" data-tab-panel="metadata" style="display:none;">
+    <div class="settings-section">
+      <h3>Generated Metadata</h3>
+      <div class="field-row">
+        <div><label class="field-label">Title max length (chars)</label>
+          <input type="text" name="metadata.title_max_chars" value="{{ get(raw, 'metadata.title_max_chars') }}"></div>
+        <div><label class="field-label">Hashtag count</label>
+          <input type="text" name="metadata.hashtag_count" value="{{ get(raw, 'metadata.hashtag_count') }}"></div>
+      </div>
+      <label class="field-label">Brand tag (always appended, optional)</label>
+      <input type="text" name="metadata.brand_tag" value="{{ get(raw, 'metadata.brand_tag') }}">
+      <label class="field-label">Fallback game context (optional - the game is normally auto-detected per clip)</label>
+      <input type="text" name="metadata.game_context" value="{{ get(raw, 'metadata.game_context') }}">
+    </div>
+  </div>
+
+  {# ---------------- POSTING ---------------- #}
+  <div class="tab-panel" data-tab-panel="posting" style="display:none;">
+    <div class="settings-section">
+      <h3>Posting Schedule</h3>
+      <div class="checkbox-row"><input type="checkbox" name="posting.enabled" {{ 'checked' if get(raw, 'posting.enabled') }}> Posting enabled</div>
+      <div class="checkbox-row"><input type="checkbox" name="posting.dry_run" {{ 'checked' if get(raw, 'posting.dry_run') }}> Dry run (log only, don't actually post)</div>
+      <div class="field-row">
+        <div><label class="field-label">Posts per day</label>
+          <input type="text" name="posting.posts_per_day" value="{{ get(raw, 'posting.posts_per_day') }}"></div>
+        <div><label class="field-label">Daily post time (24h)</label>
+          <input type="text" name="posting.daily_time" value="{{ get(raw, 'posting.daily_time') }}"></div>
+        <div><label class="field-label">Timezone</label>
+          <input type="text" name="posting.timezone" value="{{ get(raw, 'posting.timezone') }}"></div>
+      </div>
+    </div>
+
+    <div class="settings-section">
+      <h3>Accounts</h3>
+      <div class="checkbox-row"><input type="checkbox" name="posting.accounts.youtube.enabled" {{ 'checked' if get(raw, 'posting.accounts.youtube.enabled') }}> YouTube</div>
+      <div class="checkbox-row"><input type="checkbox" name="posting.accounts.facebook.enabled" {{ 'checked' if get(raw, 'posting.accounts.facebook.enabled') }}> Facebook</div>
+      <div class="checkbox-row"><input type="checkbox" name="posting.accounts.instagram.enabled" {{ 'checked' if get(raw, 'posting.accounts.instagram.enabled') }}> Instagram</div>
+      <div class="checkbox-row"><input type="checkbox" name="posting.accounts.tiktok.enabled" {{ 'checked' if get(raw, 'posting.accounts.tiktok.enabled') }}> TikTok</div>
+      <div class="checkbox-row"><input type="checkbox" name="posting.accounts.twitter.enabled" {{ 'checked' if get(raw, 'posting.accounts.twitter.enabled') }}> Twitter / X</div>
+      <p class="subtle">Each platform needs credentials set as environment variables - see the README and the matching file in <code>poster/</code>.</p>
+    </div>
+  </div>
+
+  {# ---------------- DISCORD ---------------- #}
+  <div class="tab-panel" data-tab-panel="discord" style="display:none;">
+    <div class="settings-section">
+      <h3>Discord Auto-Import</h3>
+      <div class="checkbox-row"><input type="checkbox" name="discord.enabled" {{ 'checked' if get(raw, 'discord.enabled') }}> Enabled</div>
+      <label class="field-label">Bot token environment variable name</label>
+      <input type="text" name="discord.bot_token_env" value="{{ get(raw, 'discord.bot_token_env') }}">
+      <label class="field-label">Channel ID</label>
+      <input type="text" name="discord.channel_id" value="{{ get(raw, 'discord.channel_id') }}">
+      <label class="field-label">Allowed file extensions (comma separated)</label>
+      <input type="text" name="discord.allowed_extensions" value="{{ get(raw, 'discord.allowed_extensions') | join(', ') }}">
+      <div class="checkbox-row"><input type="checkbox" name="discord.backfill_on_startup" {{ 'checked' if get(raw, 'discord.backfill_on_startup') }}> Backfill missed videos on startup</div>
+      <label class="field-label">Max messages to backfill</label>
+      <input type="text" name="discord.max_backfill_messages" value="{{ get(raw, 'discord.max_backfill_messages') }}">
+      <div class="checkbox-row"><input type="checkbox" name="discord.watch_links" {{ 'checked' if get(raw, 'discord.watch_links') }}> Also download videos from links posted in messages (YouTube, Twitter/X, Streamable, Medal.tv, etc. - requires yt-dlp)</div>
+      <label class="field-label">Max linked video size to download (MB)</label>
+      <input type="text" name="discord.max_link_download_mb" value="{{ get(raw, 'discord.max_link_download_mb') }}">
+      <p class="subtle">Requires a restart after changing. See discord_watcher.py for setup steps.</p>
+    </div>
+  </div>
+
+  {# ---------------- SERVER / PATHS ---------------- #}
+  <div class="tab-panel" data-tab-panel="server" style="display:none;">
+    <div class="settings-section">
+      <h3>Folders</h3>
+      <label class="field-label">Inbox</label>
+      <input type="text" name="paths.inbox" value="{{ get(raw, 'paths.inbox') }}">
+      <label class="field-label">Converted clips</label>
+      <input type="text" name="paths.converted" value="{{ get(raw, 'paths.converted') }}">
+      <label class="field-label">Thumbnails</label>
+      <input type="text" name="paths.thumbnails" value="{{ get(raw, 'paths.thumbnails') }}">
+      <label class="field-label">Logs</label>
+      <input type="text" name="paths.logs" value="{{ get(raw, 'paths.logs') }}">
+      <label class="field-label">Database file</label>
+      <input type="text" name="paths.db" value="{{ get(raw, 'paths.db') }}">
+      <p class="subtle">Relative paths are resolved from the Clip Forge folder. Requires a restart.</p>
+    </div>
+
+    <div class="settings-section">
+      <h3>Server &amp; Pipeline</h3>
+      <div class="field-row">
+        <div><label class="field-label">Host</label>
+          <input type="text" name="pipeline.host" value="{{ get(raw, 'pipeline.host') }}"></div>
+        <div><label class="field-label">Port</label>
+          <input type="text" name="pipeline.port" value="{{ get(raw, 'pipeline.port') }}"></div>
+        <div><label class="field-label">Auto-run interval (minutes)</label>
+          <input type="text" name="pipeline.run_interval_minutes" value="{{ get(raw, 'pipeline.run_interval_minutes') }}"></div>
+      </div>
+      <p class="subtle">Host/port require a restart.</p>
+    </div>
+  </div>
+
+  <div class="actions" style="margin-top:10px;">
+    <button class="btn primary" type="submit">Save Settings</button>
+    <span class="subtle" style="align-self:center;">A backup of the previous config is kept as <code>config.yaml.bak</code>.</span>
+  </div>
+</form>
+
+<script>
+document.querySelectorAll('.tab-btn').forEach(function(btn) {
+  btn.addEventListener('click', function() {
+    document.querySelectorAll('.tab-btn').forEach(function(b) { b.classList.remove('active'); });
+    document.querySelectorAll('.tab-panel').forEach(function(p) { p.style.display = 'none'; });
+    btn.classList.add('active');
+    document.querySelector('[data-tab-panel="' + btn.dataset.tab + '"]').style.display = 'block';
+  });
+});
+</script>
+{% endblock %}

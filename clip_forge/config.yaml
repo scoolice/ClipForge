@@ -1,0 +1,87 @@
+# Clip Forge configuration
+# Edit paths for your machine (Windows example paths shown).
+
+paths:
+  inbox: "./data/inbox"          # drop raw source videos here
+  converted: "./data/converted"  # processed vertical clips land here
+  thumbnails: "./data/thumbnails"
+  logs: "./data/logs"
+  db: "./data/clipforge.db"
+
+video:
+  min_duration_seconds: 30
+  max_duration_seconds: 90
+  trim_strategy: "start"          # "start" or "middle" - where to take the clip from if source is longer than max_duration
+  target_width: 1080
+  target_height: 1920
+  target_fps: 30
+  audio_loudnorm: true            # normalize audio loudness (EBU R128)
+  audio_loudnorm_i: -20           # integrated loudness target in LUFS - lower (more negative) = quieter.
+                                   # -16 = loud (Spotify/YouTube-ish), -20 = moderate, -23 = broadcast standard (quieter)
+  audio_loudnorm_tp: -2.0         # true peak ceiling in dBTP - keeps peaks from clipping, more negative = more headroom
+  audio_loudnorm_lra: 11          # loudness range target - how much the normalizer flattens dynamic swings
+  overlay_image: null             # e.g. "./assets/logo.png" - optional watermark, null to disable
+  overlay_position: "top-left"    # top-left, top-right, bottom-left, bottom-right
+  overlay_margin: 24
+  allowed_extensions: [".mp4", ".mov", ".mkv", ".avi", ".webm"]
+
+gemini:
+  api_key_env: "GEMINI_API_KEY"   # set this environment variable with your Google AI Studio key
+  model: "gemini-3.6-flash"       # update to whatever current Gemini model you have access to
+  fallback_models: ["gemini-flash-latest", "gemini-2.5-flash"]  # tried in order if the primary
+                                   # model returns repeated 429/5xx errors after retries are exhausted -
+                                   # covers extended outages/overload on one specific model (this does
+                                   # happen - newer models sometimes see sustained high failure rates
+                                   # for days after launch). Set to [] to disable fallback.
+  reject_below_score: 4           # auto-reject if quality score is below this (0-10 scale)
+  reject_on_music: true           # auto-reject if copyrighted music is detected
+  reject_on_risky_voice: true     # auto-reject if voice chat contains swearing/brand-risk content
+  request_timeout_seconds: 180
+  max_retries: 3                  # retry attempts for transient errors (429/500/502/503/504) before giving up
+  retry_backoff_seconds: 5        # base delay before the first retry, doubles each attempt (5s, 10s, 20s...)
+
+metadata:
+  title_max_chars: 70
+  hashtag_count: 10
+  brand_tag: "#yourbrand"         # optional tag always appended, or "" to disable
+  game_context: ""                # optional FALLBACK only - Clip Forge now detects the game
+                                   # automatically per clip from the footage itself. Only set this
+                                   # if every single clip you process is the same one game and you
+                                   # want a hint for cases where auto-detection is genuinely unsure.
+                                   # Leave blank for multi-game channels.
+
+posting:
+  enabled: true
+  dry_run: true                   # IMPORTANT: keep true until real API credentials are configured & tested
+  posts_per_day: 1
+  daily_time: "19:00"             # 24h local time
+  timezone: "America/New_York"
+  accounts:
+    youtube:
+      enabled: false
+    facebook:
+      enabled: false
+    instagram:
+      enabled: false
+    tiktok:
+      enabled: false
+    twitter:
+      enabled: false
+
+pipeline:
+  run_interval_minutes: 60        # how often stage1-4 auto-run
+  host: "127.0.0.1"
+  port: 5151
+
+discord:
+  enabled: false
+  bot_token_env: "DISCORD_BOT_TOKEN"  # name of the env var in your .env file holding the bot token
+  channel_id: 0                    # right-click the channel in Discord (Developer Mode on) -> Copy Channel ID
+  allowed_extensions: [".mp4", ".mov", ".mkv", ".webm"]
+  backfill_on_startup: true        # on startup, fetch videos from messages posted while Clip Forge was offline
+  max_backfill_messages: 200       # how far back to look through channel history when backfilling
+  watch_links: true                # also try to download videos from links posted in messages
+                                    # (YouTube, Twitter/X, Streamable, Medal.tv, Twitch clips, direct
+                                    # video URLs, and hundreds of other sites via yt-dlp). Requires
+                                    # `pip install yt-dlp`. Links that aren't videos are silently skipped.
+  max_link_download_mb: 200        # skip a linked video if it's larger than this many MB

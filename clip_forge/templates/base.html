@@ -1,0 +1,25 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>Clip Forge</title>
+<link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+<nav class="topnav">
+  <div class="brand">⚙ Clip Forge</div>
+  <a href="/" class="{{ 'active' if request.path == '/' else '' }}">Dashboard</a>
+  <a href="/review" class="{{ 'active' if request.path == '/review' else '' }}">Review
+    {% if counts.review %}<span class="badge orange">{{ counts.review }}</span>{% endif %}</a>
+  <a href="/queue" class="{{ 'active' if request.path == '/queue' else '' }}">Queue
+    {% if counts.queue %}<span class="badge blue">{{ counts.queue }}</span>{% endif %}</a>
+  <a href="/rejected" class="{{ 'active' if request.path == '/rejected' else '' }}">Rejected
+    {% if counts.rejected %}<span class="badge blue">{{ counts.rejected }}</span>{% endif %}</a>
+  <a href="/posted" class="{{ 'active' if request.path == '/posted' else '' }}">Posted</a>
+  <a href="/settings" class="{{ 'active' if request.path == '/settings' else '' }}">Settings</a>
+</nav>
+<main>
+{% block content %}{% endblock %}
+</main>
+</body>
+</html>

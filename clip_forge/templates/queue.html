@@ -1,0 +1,24 @@
+{% extends "base.html" %}
+{% block content %}
+<h1>Queue</h1>
+<div class="subtle">{{ clips|length }} clip(s) approved and waiting to post, oldest first</div>
+
+<table class="plain" style="margin-top:20px;">
+  <tr><th>Title</th><th>Score</th><th>Duration</th><th>Approved</th><th></th></tr>
+  {% for c in clips %}
+  <tr>
+    <td>{{ c.title or c.original_filename }}</td>
+    <td>{{ c.score }}/10</td>
+    <td>{{ (c.duration_seconds or 0)|round(0)|int }}s</td>
+    <td>{{ c.updated_at }}</td>
+    <td>
+      <form method="post" action="/clip/{{ c.id }}/reconvert" style="display:inline;">
+        <button class="btn" type="submit">Reconvert</button>
+      </form>
+    </td>
+  </tr>
+  {% else %}
+  <tr><td colspan="5" class="subtle">Queue is empty.</td></tr>
+  {% endfor %}
+</table>
+{% endblock %}

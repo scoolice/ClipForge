@@ -1,0 +1,77 @@
+{% extends "base.html" %}
+{% block content %}
+<h1>Review</h1>
+<div class="subtle">{{ clips|length }} clip(s) waiting for review</div>
+
+<div class="card-grid review-grid" style="margin-top:20px;">
+{% set stage_labels = {'convert': 'Conversion failed', 'analyze': 'Analysis failed',
+                        'metadata': 'Caption generation failed', 'post': 'Posting failed'} %}
+{% for c in clips %}
+  {% set stage = c.error_stage if c.error_message else None %}
+  {% set has_video = c.converted_path and stage != 'convert' %}
+  <div class="clip-card{{ ' needs-attention' if c.error_message else '' }}">
+    {% if has_video %}
+    <video controls preload="metadata"
+           {% if c.thumbnail_path %}poster="/media/thumb/{{ c.id }}.jpg"{% endif %}>
+      <source src="/media/converted/{{ c.id }}.mp4" type="video/mp4">
+    </video>
+    {% else %}
+    <div class="no-video">No playable video yet &mdash; Reconvert once the problem is fixed
+      (it's also retried automatically each pipeline run)</div>
+    {% endif %}
+    <div class="clip-body">
+      <div class="clip-meta">
+        {% if c.score is not none %}
+          <span class="score-pill {{ 'high' if c.score >= 7 else ('low' if c.score < 5 else '') }}">{{ c.score }}/10</span>
+        {% endif %}
+        {% if c.game %}<span class="flag-pill none">{{ c.game }}</span>{% endif %}
+        <span class="duration">{{ (c.duration_seconds or 0)|round(0)|int }}s</span>
+      </div>
+
+      {% if c.error_message %}
+        <p class="reason">{{ stage_labels.get(stage, 'Failed') }}: {{ c.error_message }}</p>
+      {% endif %}
+      {% if c.description or not c.error_message %}
+        <div class="clip-meta">
+          {% if c.flags.music or c.flags.voice or c.flags.dark_footage %}
+            {% if c.flags.dark_footage %}<span class="flag-pill">Dark footage</span>{% endif %}
+          {% else %}
+            <span class="flag-pill none">no flags</span>
+          {% endif %}
+        </div>
+        <p class="desc">{{ c.description or '' }}</p>
+      {% endif %}
+
+      <form method="post" action="/review/{{ c.id }}/save" onsubmit="return false;">
+        <label class="field-label">Title <span class="char-count"><span class="tlen">{{ (c.title or '')|length }}</span>/{{ cfg_title_max if cfg_title_max else 70 }}</span></label>
+        <input type="text" name="title" value="{{ c.title or '' }}" maxlength="70" oninput="this.closest('.clip-body').querySelector('.tlen').textContent=this.value.length">
+
+        <label class="field-label">Caption</label>
+        <textarea name="caption" rows="2">{{ c.caption or '' }}</textarea>
+
+        <label class="field-label">Hashtags</label>
+        <textarea name="hashtags" rows="2">{{ c.hashtags or '' }}</textarea>
+
+        <label class="field-label">YouTube Tags</label>
+        <textarea name="youtube_tags" rows="2">{{ c.youtube_tags or '' }}</textarea>
+
+        <div class="row-actions">
+          <button class="btn" formaction="/review/{{ c.id }}/save" formmethod="post" onclick="this.form.action='/review/{{ c.id }}/save'; this.form.submit();">Save</button>
+          {% if has_video %}
+          <button class="btn green" onclick="this.form.action='/review/{{ c.id }}/approve'; this.form.submit();">{{ 'Re-approve →' if stage == 'post' else 'Approve →' }}</button>
+          {% endif %}
+          <button class="btn danger" onclick="this.form.action='/review/{{ c.id }}/reject'; this.form.submit();">Reject</button>
+          {% if has_video %}
+          <button class="btn{{ ' warn' if stage == 'analyze' else '' }}" onclick="this.form.action='/clip/{{ c.id }}/reanalyze'; this.form.submit();">Re-analyze</button>
+          <button class="btn{{ ' warn' if stage == 'metadata' else '' }}" onclick="this.form.action='/review/{{ c.id }}/regenerate'; this.form.submit();">Regenerate Captions</button>
+          {% endif %}
+          <button class="btn{{ ' warn' if stage == 'convert' else '' }}" onclick="this.form.action='/clip/{{ c.id }}/reconvert'; this.form.submit();">Reconvert</button>
+        </div>
+      </form>
+    </div>
+  </div>
+{% else %}
+  <p class="subtle">Nothing waiting for review right now.</p>
+{% endfor %}
+</div>
+{% endblock %}
