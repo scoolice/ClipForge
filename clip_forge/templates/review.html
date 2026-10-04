@@ -46,6 +46,27 @@
       {% endif %}
 
       <form method="post" action="/review/{{ c.id }}/save" onsubmit="return false;">
+        {% if has_video %}
+        <details class="ai-edit">
+          <summary>Edit AI analysis</summary>
+          <input type="hidden" name="ai_fields" value="1">
+          <div class="field-row">
+            <div style="flex:3"><label class="field-label">Game</label>
+              <input type="text" name="game" value="{{ c.game or '' }}" placeholder="e.g. Counter-Strike 2"></div>
+            <div style="flex:1"><label class="field-label">Score (0-10)</label>
+              <input type="text" name="score" inputmode="numeric" value="{{ c.score if c.score is not none else '' }}"></div>
+          </div>
+          <div class="checkbox-row">
+            <label><input type="checkbox" name="flag_music" {{ 'checked' if c.flags.music }}> Music</label>
+            <label><input type="checkbox" name="flag_voice" {{ 'checked' if c.flags.voice }}> Risky voice</label>
+            <label><input type="checkbox" name="flag_dark" {{ 'checked' if c.flags.dark_footage }}> Dark footage</label>
+          </div>
+          <label class="field-label">Description (captions are written from this)</label>
+          <textarea name="description" rows="3">{{ c.description or '' }}</textarea>
+          <p class="subtle">Changed the game or description? Click <b>Regenerate Captions</b> to rewrite the title and tags to match.</p>
+        </details>
+        {% endif %}
+
         <label class="field-label">Title <span class="char-count"><span class="tlen">{{ (c.title or '')|length }}</span>/{{ title_max }}</span></label>
         <input type="text" name="title" value="{{ c.title or '' }}" maxlength="{{ title_max }}" oninput="this.closest('.clip-body').querySelector('.tlen').textContent=this.value.length">
 

@@ -204,13 +204,47 @@ def review():
                             title_max=CFG["metadata"]["title_max_chars"])
 
 
+def _review_form_updates(clip):
+    """The fields a Review card submits: the captions, plus the AI analysis
+    (game, score, flags, description) when the card's "Edit AI analysis"
+    section was included - for correcting the AI when it gets something wrong.
+    """
+    form = request.form
+    updates = {k: form.get(k, "") for k in ("title", "caption", "hashtags", "youtube_tags")}
+    if not form.get("ai_fields"):
+        return updates
+
+    updates["game"] = form.get("game", "").strip()
+    updates["description"] = form.get("description", "").strip()
+    score = form.get("score", "").strip()
+    if not score:
+        updates["score"] = None
+    else:
+        try:
+            updates["score"] = max(0, min(10, round(float(score))))
+        except ValueError:
+            flash(f"Score {score!r} isn't a number, so it was left at {clip.get('score')}.", "error")
+    flags = db.flags(clip)
+    flags.update(music="flag_music" in form, voice="flag_voice" in form,
+                 dark_footage="flag_dark" in form)
+    updates["flags_json"] = json.dumps(flags)
+
+    old_game = clip.get("game") or ""
+    if updates["game"] != old_game:
+        LOGGER.info(f"{clip['id']}: game corrected by hand {old_game!r} -> {updates['game']!r}")
+    return updates
+
+
 @app.route("/review/<clip_id>/save", methods=["POST"])
 def review_save(clip_id):
-    db.update_clip(CONN, clip_id,
-                    title=request.form.get("title", ""),
-                    caption=request.form.get("caption", ""),
-                    hashtags=request.form.get("hashtags", ""),
-                    youtube_tags=request.form.get("youtube_tags", ""))
+    clip = db.get_clip(CONN, clip_id)
+    if not clip:
+        return redirect(url_for("review"))
+    updates = _review_form_updates(clip)
+    db.update_clip(CONN, clip_id, **updates)
+    if "game" in updates and updates["game"] != (clip.get("game") or ""):
+        flash(f"Game changed to {updates['game'] or '(blank)'}. The title and tags were written for "
+              f"{clip.get('game') or 'the old game'} - click Regenerate Captions to rewrite them.", "success")
     return redirect(url_for("review"))
 
 
@@ -226,11 +260,7 @@ def review_approve(clip_id):
         return redirect(url_for("review"))
     # approving is the user's call that the clip is good to go, so any analysis,
     # caption or posting error flagged on it counts as handled
-    db.update_clip(CONN, clip_id,
-                    title=request.form.get("title", ""),
-                    caption=request.form.get("caption", ""),
-                    hashtags=request.form.get("hashtags", ""),
-                    youtube_tags=request.form.get("youtube_tags", ""),
+    db.update_clip(CONN, clip_id, **_review_form_updates(clip),
                     status="queue", error_message=None, error_stage=None)
     LOGGER.info(f"{clip_id}: approved from dashboard -> queue")
     return redirect(url_for("review"))
@@ -248,8 +278,15 @@ def review_regenerate(clip_id):
     import stage3_metadata
     clip = db.get_clip(CONN, clip_id)
     if clip:
-        db.update_clip(CONN, clip_id, title=None)
-
+        # save the card first, so a corrected game/description is what the
+        # new captions get written from
+        updates = _review_form_updates(clip)
+        updates["title"] = None
+        db.update_clip(CONN, clip_id, **updates)
+        if not db.get_clip(CONN, clip_id).get("description"):
+            flash("Captions are written from the clip's description, and it's empty - "
+                  "add one under Edit AI analysis (or Re-analyze) first.", "error")
+            return redirect(url_for("review"))
         _in_background(lambda: stage3_metadata.run(CFG, CONN), label="regenerate captions")
     return redirect(url_for("review"))
 
