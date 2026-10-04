@@ -117,7 +117,7 @@ def convert_one(cfg, logger, src_path, dst_path):
     cmd += ["-t", f"{clip_len:.2f}"]
 
     if v.get("audio_loudnorm", True):
-        i = v.get("audio_loudnorm_i", -20)
+        i = v.get("audio_loudnorm_i", -25)
         tp = v.get("audio_loudnorm_tp", -2.0)
         lra = v.get("audio_loudnorm_lra", 11)
         cmd += ["-af", f"loudnorm=I={i}:TP={tp}:LRA={lra}"]
@@ -272,7 +272,8 @@ def reconvert_clip(cfg, conn, clip_id):
         resulting_status = "review"
     else:
         resulting_status = prior_status
-    error_fields = {"error_message": None, "error_stage": None}         if clip.get("error_stage") == "convert" else {}
+    error_fields = {"error_message": None, "error_stage": None} \
+        if clip.get("error_stage") == "convert" else {}
 
     converted_dir = cfg["paths"]["converted"]
     thumbs_dir = cfg["paths"]["thumbnails"]

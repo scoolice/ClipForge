@@ -55,7 +55,7 @@
         <div><label class="field-label">Loudness range</label>
           <input type="text" name="video.audio_loudnorm_lra" value="{{ get(raw, 'video.audio_loudnorm_lra') }}"></div>
       </div>
-      <p class="subtle">Lower (more negative) target loudness = quieter output. -20 is moderate, -23 is broadcast-standard (quieter).</p>
+      <p class="subtle">Lower (more negative) target loudness = quieter output. -25 (the default) is fairly quiet, -23 is broadcast-standard, -20 is moderate, -16 is loud.</p>
     </div>
 
     <div class="settings-section">
@@ -88,7 +88,9 @@
       <input type="text" name="gemini.model" value="{{ get(raw, 'gemini.model') }}">
       <label class="field-label">Fallback models, in order (comma separated)</label>
       <input type="text" name="gemini.fallback_models" value="{{ get(raw, 'gemini.fallback_models') | join(', ') }}">
-      <p class="subtle">Used automatically if the primary model returns repeated errors after retries are exhausted.</p>
+      <p class="subtle">Used in order when the model before it is overloaded, times out, or has used up its daily
+        free requests (it's then skipped until the quota resets at midnight Pacific). Each model has its own daily
+        allowance, so more models = more clips per day. Only list models that accept video (Flash / Flash-Lite).</p>
     </div>
 
     <div class="settings-section">

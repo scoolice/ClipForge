@@ -5,7 +5,8 @@
 
 <div class="card-grid review-grid" style="margin-top:20px;">
 {% set stage_labels = {'convert': 'Conversion failed', 'analyze': 'Analysis failed',
-                        'metadata': 'Caption generation failed', 'post': 'Posting failed'} %}
+                        'metadata': 'Caption generation failed', 'post': 'Posting failed',
+                        'quota': 'Waiting for Gemini quota'} %}
 {% for c in clips %}
   {% set stage = c.error_stage if c.error_message else None %}
   {% set has_video = c.converted_path and stage != 'convert' %}
@@ -64,7 +65,7 @@
           {% endif %}
           <button class="btn danger" onclick="this.form.action='/review/{{ c.id }}/reject'; this.form.submit();">Reject</button>
           {% if has_video %}
-          <button class="btn{{ ' warn' if stage == 'analyze' else '' }}" onclick="this.form.action='/clip/{{ c.id }}/reanalyze'; this.form.submit();">Re-analyze</button>
+          <button class="btn{{ ' warn' if stage in ('analyze', 'quota') else '' }}" onclick="this.form.action='/clip/{{ c.id }}/reanalyze'; this.form.submit();">Re-analyze</button>
           <button class="btn{{ ' warn' if stage == 'metadata' else '' }}" onclick="this.form.action='/review/{{ c.id }}/regenerate'; this.form.submit();">Regenerate Captions</button>
           {% endif %}
           <button class="btn{{ ' warn' if stage == 'convert' else '' }}" onclick="this.form.action='/clip/{{ c.id }}/reconvert'; this.form.submit();">Reconvert</button>

@@ -16,29 +16,43 @@ video:
   target_height: 1920
   target_fps: 30
   audio_loudnorm: true            # normalize audio loudness (EBU R128)
-  audio_loudnorm_i: -20           # integrated loudness target in LUFS - lower (more negative) = quieter.
-                                   # -16 = loud (Spotify/YouTube-ish), -20 = moderate, -23 = broadcast standard (quieter)
+  audio_loudnorm_i: -25           # integrated loudness target in LUFS - lower (more negative) = quieter.
+                                   # -16 = loud (Spotify/YouTube-ish), -20 = moderate, -23 = broadcast standard,
+                                   # -25 (default) = quieter, keeps loud game audio from overpowering
   audio_loudnorm_tp: -2.0         # true peak ceiling in dBTP - keeps peaks from clipping, more negative = more headroom
-  audio_loudnorm_lra: 11          # loudness range target - how much the normalizer flattens dynamic swings
-  overlay_image: null             # e.g. "./assets/logo.png" - optional watermark, null to disable
+  audio_loudnorm_lra: 11.0        # loudness range target - how much the normalizer flattens dynamic swings
+  overlay_image:                  # e.g. "./assets/logo.png" - optional watermark, null to disable
   overlay_position: "top-left"    # top-left, top-right, bottom-left, bottom-right
   overlay_margin: 24
-  allowed_extensions: [".mp4", ".mov", ".mkv", ".avi", ".webm"]
+  allowed_extensions:
+    - .mp4
+    - .mov
+    - .mkv
+    - .avi
+    - .webm
 
 gemini:
   api_key_env: "GEMINI_API_KEY"   # set this environment variable with your Google AI Studio key
   model: "gemini-3.6-flash"       # update to whatever current Gemini model you have access to
-  fallback_models: ["gemini-flash-latest", "gemini-2.5-flash"]  # tried in order if the primary
-                                   # model returns repeated 429/5xx errors after retries are exhausted -
-                                   # covers extended outages/overload on one specific model (this does
-                                   # happen - newer models sometimes see sustained high failure rates
-                                   # for days after launch). Set to [] to disable fallback.
+  # Tried in order when the model before it is overloaded, timing out, or has used up its
+  # daily request limit (a model out of daily quota is skipped until midnight Pacific time).
+  # Each free-tier model has its own daily allowance, so a long list = more clips per day.
+  # Only use models that accept video input (Flash / Flash-Lite - not TTS or image models).
+  fallback_models:
+    - gemini-3.8-flash
+    - gemini-3.7-flash
+    - gemini-3.5-flash
+    - gemini-3-flash-preview
+    - gemini-2.5-flash
+    - gemini-3.5-flash-lite
+    - gemini-3.1-flash-lite
+    - gemini-2.5-flash-lite
   reject_below_score: 4           # auto-reject if quality score is below this (0-10 scale)
   reject_on_music: true           # auto-reject if copyrighted music is detected
   reject_on_risky_voice: true     # auto-reject if voice chat contains swearing/brand-risk content
   request_timeout_seconds: 180
   max_retries: 3                  # retry attempts for transient errors (429/500/502/503/504) before giving up
-  retry_backoff_seconds: 5        # base delay before the first retry, doubles each attempt (5s, 10s, 20s...)
+  retry_backoff_seconds: 5.0      # base delay before the first retry, doubles each attempt (5s, 10s, 20s...)
 
 metadata:
   title_max_chars: 70
@@ -76,7 +90,11 @@ discord:
   enabled: false
   bot_token_env: "DISCORD_BOT_TOKEN"  # name of the env var in your .env file holding the bot token
   channel_id: 0                    # right-click the channel in Discord (Developer Mode on) -> Copy Channel ID
-  allowed_extensions: [".mp4", ".mov", ".mkv", ".webm"]
+  allowed_extensions:
+    - .mp4
+    - .mov
+    - .mkv
+    - .webm
   backfill_on_startup: true        # on startup, fetch videos from messages posted while Clip Forge was offline
   max_backfill_messages: 200       # how far back to look through channel history when backfilling
   watch_links: true                # also try to download videos from links posted in messages

@@ -9,6 +9,8 @@ import os
 import json
 import time
 import re
+import datetime
+import threading
 
 import config as cfgmod
 import db
@@ -119,11 +121,38 @@ def _extract_status_code(e):
     return int(m.group(1)) if m else None
 
 
+def is_daily_quota_error(e):
+    """True for a 429 caused by a model's requests-per-day limit (Google's error
+    names the quota, e.g. 'GenerateRequestsPerDayPerProjectPerModel-FreeTier'),
+    as opposed to the per-minute limit, which clears on its own within a minute.
+    """
+    return _extract_status_code(e) == 429 and "PerDay" in str(e)
+
+
+def is_timeout(e):
+    try:
+        import httpx
+        if isinstance(e, httpx.TimeoutException):
+            return True
+    except ImportError:
+        pass
+    return isinstance(e, TimeoutError) or "timed out" in str(e).lower()
+
+
+def _suggested_retry_delay(e):
+    # 429s carry a RetryInfo detail, e.g. 'retryDelay': '37s'
+    m = re.search(r"retryDelay['\"]?\s*:\s*['\"](\d+(?:\.\d+)?)s", str(e))
+    return float(m.group(1)) if m else None
+
+
 def call_with_retry(fn, *, max_retries, backoff_seconds, logger, context):
     """Calls fn() and retries with exponential backoff if it fails with a
     transient error (429/500/502/503/504 - rate limits and temporary server
-    overload). Non-transient errors (400 bad request, 401/403 auth, 404 not
-    found, etc) are raised immediately since retrying won't fix them.
+    overload). A 429 waits at least as long as Google's suggested retry delay.
+    Raised immediately, without retrying: non-transient errors (400 bad request,
+    401/403 auth, 404...), daily-quota 429s (won't clear until tomorrow) and
+    timeouts (retrying the same model just risks another multi-minute wait -
+    call_with_model_fallback moves on to the next model instead).
     """
     attempt = 0
     while True:
@@ -132,8 +161,12 @@ def call_with_retry(fn, *, max_retries, backoff_seconds, logger, context):
         except Exception as e:  # noqa: BLE001
             code = _extract_status_code(e)
             attempt += 1
-            if code in TRANSIENT_HTTP_CODES and attempt <= max_retries:
+            if code in TRANSIENT_HTTP_CODES and attempt <= max_retries \
+                    and not is_daily_quota_error(e):
                 wait = backoff_seconds * (2 ** (attempt - 1))
+                suggested = _suggested_retry_delay(e) if code == 429 else None
+                if suggested:
+                    wait = min(max(wait, suggested + 1), 120)
                 logger.warning(
                     f"{context}: transient error ({code}), retrying in {wait:.0f}s "
                     f"(attempt {attempt}/{max_retries})..."
@@ -147,17 +180,72 @@ def is_transient(e):
     return _extract_status_code(e) in TRANSIENT_HTTP_CODES
 
 
+class AllModelsOutOfQuota(RuntimeError):
+    """Every configured model has used up its requests for the day."""
+
+
+# model -> when its daily quota resets. In memory only: after a restart, the
+# first call to a still-exhausted model just gets the same 429 and re-marks it.
+_out_of_quota_until = {}
+_quota_lock = threading.Lock()
+
+
+def _next_quota_reset():
+    # Gemini API per-day limits reset at midnight Pacific time
+    try:
+        from zoneinfo import ZoneInfo
+        pacific = ZoneInfo("America/Los_Angeles")
+    except Exception:  # noqa: BLE001 - no tz database available
+        pacific = datetime.timezone(datetime.timedelta(hours=-8))
+    now = datetime.datetime.now(pacific)
+    return (now + datetime.timedelta(days=1)).replace(hour=0, minute=0, second=0, microsecond=0)
+
+
+def _format_local(dt):
+    return dt.astimezone().strftime("%H:%M")
+
+
+def mark_out_of_quota(model):
+    reset = _next_quota_reset()
+    with _quota_lock:
+        _out_of_quota_until[model] = reset
+    return reset
+
+
+def models_with_quota(models):
+    now = datetime.datetime.now(datetime.timezone.utc)
+    with _quota_lock:
+        for m, until in list(_out_of_quota_until.items()):
+            if until <= now:
+                del _out_of_quota_until[m]
+        return [m for m in models if m not in _out_of_quota_until]
+
+
+def out_of_quota_message(models):
+    with _quota_lock:
+        resets = [_out_of_quota_until[m] for m in models if m in _out_of_quota_until]
+    when = f" at {_format_local(min(resets))}" if resets else ""
+    return (f"all configured Gemini models ({', '.join(models)}) have used up today's requests - "
+            f"waiting for the daily reset{when}, then this is retried automatically")
+
+
 def call_with_model_fallback(fn_for_model, models, *, max_retries, backoff_seconds, logger, context):
-    """Tries each model in `models` (in order) using call_with_retry. If a model's
-    retries are exhausted and the last error is still transient (429/5xx), moves on
-    to the next configured model instead of failing outright - this covers real
-    situations where one specific model is degraded/overloaded for an extended
-    period (hours) while other models are healthy. Non-transient errors (bad
-    request, auth, etc) are raised immediately without trying other models, since
+    """Tries each model in `models` (in order) using call_with_retry, moving on
+    to the next one when a model:
+      - is overloaded or erroring (429/5xx) even after retries - this happens
+        for hours at a time on newer models while others are healthy,
+      - times out, or
+      - has used up its daily request limit - it's then skipped by every call
+        until the quota resets, instead of being retried clip after clip.
+    Non-transient errors (bad request, auth, etc) are raised immediately, since
     those indicate a config/code problem that no amount of model-hopping will fix.
+    Raises AllModelsOutOfQuota when no model has daily quota left.
     """
+    usable = models_with_quota(models)
+    if not usable:
+        raise AllModelsOutOfQuota(out_of_quota_message(models))
     last_err = None
-    for i, model in enumerate(models):
+    for i, model in enumerate(usable):
         try:
             return call_with_retry(
                 lambda m=model: fn_for_model(m),
@@ -166,13 +254,23 @@ def call_with_model_fallback(fn_for_model, models, *, max_retries, backoff_secon
             )
         except Exception as e:  # noqa: BLE001
             last_err = e
-            is_last_model = i == len(models) - 1
-            if not is_transient(e) or is_last_model:
+            if is_daily_quota_error(e):
+                reset = mark_out_of_quota(model)
+                logger.warning(f"{context}: model '{model}' has used up its daily request limit - "
+                               f"skipping it until the quota resets at {_format_local(reset)}")
+                reason = "out of daily quota"
+            elif is_timeout(e):
+                reason = "timed out"
+            elif is_transient(e):
+                reason = "still failing after retries"
+            else:
                 raise
-            logger.warning(
-                f"{context}: model '{model}' still failing after retries, "
-                f"falling back to next configured model '{models[i + 1]}'..."
-            )
+            if i == len(usable) - 1:
+                if not models_with_quota(models):
+                    raise AllModelsOutOfQuota(out_of_quota_message(models)) from e
+                raise
+            logger.warning(f"{context}: model '{model}' {reason}, "
+                           f"falling back to next configured model '{usable[i + 1]}'...")
     raise last_err
 
 
@@ -184,6 +282,8 @@ def analyze_clip(cfg, client, video_path, logger=None):
     max_retries = gcfg.get("max_retries", 3)
     backoff = gcfg.get("retry_backoff_seconds", 5)
     logger = logger or get_logger(cfg, "clip_forge.stage2")
+    if not models_with_quota(models):
+        raise AllModelsOutOfQuota(out_of_quota_message(models))  # don't bother uploading
 
     uploaded = call_with_retry(
         lambda: client.files.upload(file=video_path),
@@ -208,6 +308,8 @@ def analyze_clip(cfg, client, video_path, logger=None):
             models, max_retries=max_retries, backoff_seconds=backoff,
             logger=logger, context="generate_content",
         )
+    except AllModelsOutOfQuota:
+        raise
     except Exception as e:  # noqa: BLE001
         raise RuntimeError(f"Gemini generate_content failed for model(s) {models!r}: {e}") from e
 
@@ -235,7 +337,9 @@ def _analyze_and_store(cfg, conn, client, clip, logger):
     clip_id = clip["id"]
     gcfg = cfg["gemini"]
     try:
-        logger.info(f"{clip_id}: uploading to Gemini (model={gcfg['model']!r})...")
+        usable = models_with_quota([gcfg["model"]] + list(gcfg.get("fallback_models") or []))
+        if usable:
+            logger.info(f"{clip_id}: uploading to Gemini (model={usable[0]!r})...")
         result = analyze_clip(cfg, client, clip["converted_path"], logger=logger)
 
         score = int(result.get("score", 0))
@@ -258,7 +362,8 @@ def _analyze_and_store(cfg, conn, client, clip, logger):
 
         # only clear an analysis error - a failed post or caption generation
         # still needs attention even if the clip re-analyzes fine
-        error_fields = {"error_message": None, "error_stage": None}             if clip.get("error_stage") == "analyze" else {}
+        error_fields = {"error_message": None, "error_stage": None} \
+            if clip.get("error_stage") in ("analyze", "quota") else {}
         db.update_clip(conn, clip_id, score=score, flags_json=json.dumps(flags),
                         description=desc, game=game, **error_fields)
 
@@ -269,6 +374,12 @@ def _analyze_and_store(cfg, conn, client, clip, logger):
         else:
             db.update_clip(conn, clip_id, status="review", reject_reason=None)
         return True
+    except AllModelsOutOfQuota as e:
+        # not the clip's fault - park it on Review as "waiting for quota" and let
+        # run() pick it up again once a model has requests left
+        db.update_clip(conn, clip_id, status="review", error_message=str(e), error_stage="quota")
+        logger.warning(f"{clip_id}: analysis postponed - {e}")
+        return False
     except Exception as e:  # noqa: BLE001
         _mark_analyze_failed(conn, clip_id, str(e))
         logger.error(f"{clip_id}: analysis failed - {e}")
@@ -310,6 +421,11 @@ def reanalyze_clip(cfg, conn, clip_id):
 def run(cfg, conn):
     logger = get_logger(cfg, "clip_forge.stage2")
     pending = db.list_by_status(conn, "converted", order="created_at ASC")
+    gcfg = cfg["gemini"]
+    if models_with_quota([gcfg["model"]] + list(gcfg.get("fallback_models") or [])):
+        # clips postponed earlier because every model was out of daily quota
+        pending += [c for c in db.list_by_status(conn, "review", order="created_at ASC")
+                    if c.get("error_stage") == "quota"]
     if not pending:
         return 0
 

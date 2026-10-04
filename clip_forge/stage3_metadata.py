@@ -5,7 +5,7 @@ import json
 
 import db
 from logger import get_logger
-from stage2_analyze import _client, validate_model_name, call_with_model_fallback
+from stage2_analyze import _client, validate_model_name, call_with_model_fallback, AllModelsOutOfQuota
 
 METADATA_PROMPT_TMPL = """You are writing social media metadata for a short vertical gameplay clip.
 
@@ -53,6 +53,8 @@ def generate_metadata(cfg, client, description, game=None, logger=None):
             backoff_seconds=gcfg.get("retry_backoff_seconds", 5),
             logger=logger, context="generate_content (metadata)",
         )
+    except AllModelsOutOfQuota:
+        raise
     except Exception as e:  # noqa: BLE001
         raise RuntimeError(f"Gemini generate_content failed for model(s) {models!r}: {e}") from e
     text = resp.text.strip()
@@ -89,7 +91,8 @@ def run(cfg, conn):
                 hashtags = f"{hashtags} {brand_tag}".strip()
             youtube_tags = ", ".join(result.get("youtube_tags", []))
 
-            error_fields = {"error_message": None, "error_stage": None}                 if clip.get("error_stage") == "metadata" else {}
+            error_fields = {"error_message": None, "error_stage": None} \
+                if clip.get("error_stage") == "metadata" else {}
             db.update_clip(conn, clip_id, title=title, caption=caption,
                             hashtags=hashtags, youtube_tags=youtube_tags, **error_fields)
             logger.info(f"{clip_id}: metadata generated - '{title}'")
