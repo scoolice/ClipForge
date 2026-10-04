@@ -1,17 +1,34 @@
 {% extends "base.html" %}
 {% block content %}
 <h1>Queue</h1>
-<div class="subtle">{{ clips|length }} clip(s) approved and waiting to post, oldest first</div>
+<div class="subtle">{{ clips|length }} clip(s) approved and waiting to post, oldest first &mdash; the daily post takes the top one</div>
 
-<table class="plain" style="margin-top:20px;">
+<div class="post-targets">
+  {% if platforms %}
+    Posts go to: <b>{{ platforms | map(attribute='label') | join(', ') }}</b>
+    {% for p in platforms if not p.ready %}
+      &middot; <span class="warn-text">{{ p.label }} isn't set up yet, so posting there will fail</span>
+    {% endfor %}
+    {% if dry_run %} &middot; <span class="warn-text">dry run is on: nothing is uploaded, and a clip you post goes back to Review</span>{% endif %}
+  {% else %}
+    <span class="warn-text">No platforms are switched on</span> &mdash; turn one on under
+    <a href="/settings#posting/schedule">Settings &rarr; Posting</a> to post.
+  {% endif %}
+</div>
+
+<table class="plain" style="margin-top:16px;">
   <tr><th>Title</th><th>Score</th><th>Duration</th><th>Approved</th><th></th></tr>
   {% for c in clips %}
   <tr>
-    <td>{{ c.title or c.original_filename }}</td>
+    <td>{{ c.title or c.original_filename }}{% if loop.first %} <span class="flag-pill none">next up</span>{% endif %}</td>
     <td>{{ c.score }}/10</td>
     <td>{{ (c.duration_seconds or 0)|round(0)|int }}s</td>
     <td>{{ c.updated_at }}</td>
-    <td>
+    <td class="queue-actions">
+      <form method="post" action="/queue/{{ c.id }}/post" style="display:inline;"
+            onsubmit='return confirm({{ ('Post \u201c' ~ (c.title or c.original_filename) ~ '\u201d now to ' ~ (platforms | map(attribute='label') | join(', ')) ~ '?' ~ (' (Dry run is on: nothing will be uploaded, and the clip goes back to Review.)' if dry_run else ' This publishes it for real.')) | tojson }});'>
+        <button class="btn green" type="submit" {{ 'disabled title="No platforms are switched on"' if not platforms }}>Post Now</button>
+      </form>
       <form method="post" action="/clip/{{ c.id }}/reconvert" style="display:inline;">
         <button class="btn" type="submit">Reconvert</button>
       </form>

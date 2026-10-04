@@ -9,6 +9,8 @@
 <nav class="topnav">
   <div class="brand">⚙ Clip Forge</div>
   <a href="/" class="{{ 'active' if request.path == '/' else '' }}">Dashboard</a>
+  <a href="/pipeline" class="{{ 'active' if request.path == '/pipeline' else '' }}">In Pipeline
+    {% if counts.pipeline %}<span class="badge blue">{{ counts.pipeline }}</span>{% endif %}</a>
   <a href="/review" class="{{ 'active' if request.path == '/review' else '' }}">Review
     {% if counts.review %}<span class="badge orange">{{ counts.review }}</span>{% endif %}</a>
   <a href="/queue" class="{{ 'active' if request.path == '/queue' else '' }}">Queue

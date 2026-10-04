@@ -9,6 +9,7 @@ import platform as plat
 from flask import (Flask, render_template, jsonify, request, send_from_directory,
                     redirect, url_for, Response, flash, session)
 
+import activity
 import config as cfgmod
 import config_fields
 import db
@@ -35,10 +36,23 @@ def _exclusive(fn, *, wait=True, label="job"):
     if not _run_lock.acquire(blocking=wait):
         LOGGER.info(f"{label} skipped - another pipeline job is already running")
         return
+    activity.begin(label)
     try:
         fn()
     finally:
+        activity.end()
         _run_lock.release()
+
+
+def _activity_state():
+    """What the dashboard's Running/Idle indicator shows."""
+    state = {"job": activity.snapshot(), "next_run": None, "next_post": None}
+    if SCHEDULER is not None:
+        for key, job_id in (("next_run", "pipeline_run"), ("next_post", "daily_post")):
+            job = SCHEDULER.get_job(job_id)
+            if job and job.next_run_time:
+                state[key] = job.next_run_time.isoformat()
+    return state
 
 
 def _in_background(fn, **kwargs):
@@ -73,9 +87,11 @@ def _schedule_jobs():
 
 def counts_full():
     c = db.counts(CONN)
+    ready, in_pipeline = db.review_and_pipeline(CONN)
     return {
         "inbox": _pending_inbox_count(),
-        "review": c.get("review", 0),
+        "pipeline": len(in_pipeline),
+        "review": len(ready),
         "queue": c.get("queue", 0),
         "posted": c.get("posted", 0),
         "rejected": c.get("rejected", 0),
@@ -87,7 +103,7 @@ def _pending_inbox_count():
     """Counts inbox files the pipeline hasn't ingested yet. Files that have been
     processed stay on disk (needed for the Reconvert button) but shouldn't keep
     inflating this count forever. Failed conversions are already counted on the
-    Review tab and under Errors, so they aren't counted again here.
+    In Pipeline tab and under Errors, so they aren't counted again here.
     """
     inbox_dir = CFG["paths"]["inbox"]
     if not os.path.isdir(inbox_dir):
@@ -105,7 +121,7 @@ def dashboard():
 
 @app.route("/api/status")
 def api_status():
-    return jsonify({"counts": counts_full(), "log": tail_log(CFG, 60)})
+    return jsonify({"counts": counts_full(), "log": tail_log(CFG, 60), "activity": _activity_state()})
 
 
 @app.route("/api/stream")
@@ -123,6 +139,7 @@ def api_stream():
                 yield f"data: {json.dumps({'type': 'log', 'line': line})}\n\n"
 
             last_counts = None
+            last_activity = None
             while True:
                 try:
                     line = q.get(timeout=5)
@@ -133,6 +150,10 @@ def api_stream():
                 if c != last_counts:
                     last_counts = c
                     yield f"data: {json.dumps({'type': 'counts', 'counts': c})}\n\n"
+                a = _activity_state()
+                if a != last_activity:
+                    last_activity = a
+                    yield f"data: {json.dumps({'type': 'activity', 'activity': a})}\n\n"
         except GeneratorExit:
             pass
         finally:
@@ -195,12 +216,27 @@ def clip_reanalyze(clip_id):
     return redirect(request.referrer or url_for("review"))
 
 
+def _back(default="review"):
+    # Review-card actions are used from both Review and In Pipeline - return to
+    # whichever page the button was clicked on
+    return redirect(request.referrer or url_for(default))
+
+
 @app.route("/review")
 def review():
-    clips = db.list_by_status(CONN, "review")
+    clips, in_pipeline = db.review_and_pipeline(CONN)
     for c in clips:
         c["flags"] = db.flags(c)
-    return render_template("review.html", clips=clips, counts=counts_full(),
+    return render_template("review.html", clips=clips, pipeline_count=len(in_pipeline),
+                            counts=counts_full(), title_max=CFG["metadata"]["title_max_chars"])
+
+
+@app.route("/pipeline")
+def in_pipeline():
+    _, clips = db.review_and_pipeline(CONN)
+    for c in clips:
+        c["flags"] = db.flags(c)
+    return render_template("pipeline.html", clips=clips, counts=counts_full(),
                             title_max=CFG["metadata"]["title_max_chars"])
 
 
@@ -239,38 +275,38 @@ def _review_form_updates(clip):
 def review_save(clip_id):
     clip = db.get_clip(CONN, clip_id)
     if not clip:
-        return redirect(url_for("review"))
+        return _back()
     updates = _review_form_updates(clip)
     db.update_clip(CONN, clip_id, **updates)
     if "game" in updates and updates["game"] != (clip.get("game") or ""):
         flash(f"Game changed to {updates['game'] or '(blank)'}. The title and tags were written for "
               f"{clip.get('game') or 'the old game'} - click Regenerate Captions to rewrite them.", "success")
-    return redirect(url_for("review"))
+    return _back()
 
 
 @app.route("/review/<clip_id>/approve", methods=["POST"])
 def review_approve(clip_id):
     clip = db.get_clip(CONN, clip_id)
     if not clip:
-        return redirect(url_for("review"))
+        return _back()
     if clip.get("error_stage") == "convert" or not clip.get("converted_path") \
             or not os.path.exists(clip["converted_path"]):
         LOGGER.warning(f"{clip_id}: can't approve - it has no playable converted video yet, "
                        "Reconvert it first")
-        return redirect(url_for("review"))
+        return _back()
     # approving is the user's call that the clip is good to go, so any analysis,
     # caption or posting error flagged on it counts as handled
     db.update_clip(CONN, clip_id, **_review_form_updates(clip),
                     status="queue", error_message=None, error_stage=None)
     LOGGER.info(f"{clip_id}: approved from dashboard -> queue")
-    return redirect(url_for("review"))
+    return _back()
 
 
 @app.route("/review/<clip_id>/reject", methods=["POST"])
 def review_reject(clip_id):
     db.update_clip(CONN, clip_id, status="rejected", reject_reason="manually rejected from dashboard")
     LOGGER.info(f"{clip_id}: manually rejected from dashboard")
-    return redirect(url_for("review"))
+    return _back()
 
 
 @app.route("/review/<clip_id>/regenerate", methods=["POST"])
@@ -286,15 +322,41 @@ def review_regenerate(clip_id):
         if not db.get_clip(CONN, clip_id).get("description"):
             flash("Captions are written from the clip's description, and it's empty - "
                   "add one under Edit AI analysis (or Re-analyze) first.", "error")
-            return redirect(url_for("review"))
+            return _back()
         _in_background(lambda: stage3_metadata.run(CFG, CONN), label="regenerate captions")
-    return redirect(url_for("review"))
+    return _back()
 
 
 @app.route("/queue")
 def queue():
-    clips = db.list_by_status(CONN, "queue")
-    return render_template("queue.html", clips=clips, counts=counts_full())
+    import poster
+    # oldest first - the same order the daily post works through them
+    clips = db.list_by_status(CONN, "queue", order="created_at ASC")
+    return render_template("queue.html", clips=clips, counts=counts_full(),
+                            platforms=[p for p in poster.setup_status(CFG) if p["enabled"]],
+                            dry_run=CFG["posting"].get("dry_run", True))
+
+
+@app.route("/queue/<clip_id>/post", methods=["POST"])
+def queue_post_now(clip_id):
+    import poster
+    clip = db.get_clip(CONN, clip_id)
+    if not clip or clip["status"] != "queue":
+        flash("That clip isn't in the queue any more.", "error")
+        return redirect(url_for("queue"))
+    if not poster.enabled_platforms(CFG):
+        flash("No platforms are switched on - turn one on under Settings -> Posting first.", "error")
+        return redirect(url_for("queue"))
+    title = clip.get("title") or clip["original_filename"]
+    LOGGER.info(f"{clip_id}: post now requested from the Queue page")
+    # force=True: an explicit click posts even if scheduled posting is switched off
+    _in_background(lambda: pipeline.run_post(CFG, CONN, force=True, clip_id=clip_id), label="post now")
+    if CFG["posting"].get("dry_run", True):
+        flash(f"Dry run for '{title}': nothing is uploaded - check Recent Activity on the dashboard for "
+              "what would have been posted. The clip goes back to Review.", "success")
+    else:
+        flash(f"Posting '{title}' now. It moves to Posted when done - watch the dashboard for progress.", "success")
+    return redirect(url_for("queue"))
 
 
 @app.route("/rejected")
@@ -359,7 +421,8 @@ def _reanalyze_failed_clips():
     if not failed:
         return
     LOGGER.info(f"re-analyzing {len(failed)} clip(s) that failed analysis before the key was set")
-    for clip_id in failed:
+    for n, clip_id in enumerate(failed, 1):
+        activity.step(f"re-analyzing clip {n} of {len(failed)}")
         stage2_analyze.reanalyze_clip(CFG, CONN, clip_id)
     stage3_metadata.run(CFG, CONN)
 
@@ -414,15 +477,17 @@ def setup_save():
 
 @app.route("/settings", methods=["GET"])
 def settings():
+    import poster
     try:
         _, raw = cfgmod.load_config_roundtrip()
         config_fields.ensure_defaults(raw)
     except Exception as e:  # noqa: BLE001
         raw = {}
         flash(f"Could not read config.yaml from disk: {e}", "error")
+    cfgmod.reload_env()  # so credentials just added to .env show as found
     return render_template("settings.html", raw=raw, counts=counts_full(),
                             fields=config_fields.FIELDS, tabs=config_fields.TABS,
-                            get=config_fields.get_nested)
+                            get=config_fields.get_nested, platforms=poster.setup_status(CFG))
 
 
 @app.route("/settings/save", methods=["POST"])

@@ -35,6 +35,16 @@ def env_value(name):
     return value if value and value not in _ENV_PLACEHOLDERS else None
 
 
+def reload_env():
+    """Re-reads .env into this process, so values added or changed by hand (e.g.
+    platform credentials) take effect without restarting Clip Forge."""
+    try:
+        from dotenv import load_dotenv as _load
+    except ImportError:
+        return
+    _load(ENV_PATH, override=True)
+
+
 def save_env_var(name, value):
     """Writes NAME=value into .env (creating it from .env.example if it doesn't
     exist yet), replacing any existing line for NAME and leaving every other line

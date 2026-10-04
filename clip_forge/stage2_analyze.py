@@ -12,6 +12,7 @@ import re
 import datetime
 import threading
 
+import activity
 import config as cfgmod
 import db
 from logger import get_logger
@@ -330,7 +331,7 @@ def _analyze_and_store(cfg, conn, client, clip, logger):
     and moves the clip to 'review' or 'rejected' based on the configured thresholds.
 
     On failure: the clip stays visible with status='review' and error_stage='analyze',
-    so it shows up on the Review tab (with its already-converted video playable)
+    so it shows up on the In Pipeline tab (with its already-converted video playable)
     flagged as "Analysis failed: ..." instead of disappearing. From there it can be
     manually re-analyzed.
     """
@@ -375,7 +376,7 @@ def _analyze_and_store(cfg, conn, client, clip, logger):
             db.update_clip(conn, clip_id, status="review", reject_reason=None)
         return True
     except AllModelsOutOfQuota as e:
-        # not the clip's fault - park it on Review as "waiting for quota" and let
+        # not the clip's fault - park it as "waiting for quota" (In Pipeline) and let
         # run() pick it up again once a model has requests left
         db.update_clip(conn, clip_id, status="review", error_message=str(e), error_stage="quota")
         logger.warning(f"{clip_id}: analysis postponed - {e}")
@@ -433,8 +434,9 @@ def run(cfg, conn):
     client = None
     processed = 0
 
-    for clip in pending:
+    for n, clip in enumerate(pending, 1):
         clip_id = clip["id"]
+        activity.step(f"analyzing clip {n} of {len(pending)}")
         if client is None:
             try:
                 client = _client(cfg)

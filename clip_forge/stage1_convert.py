@@ -7,6 +7,7 @@ import time
 import subprocess
 import shutil
 
+import activity
 import db
 from logger import get_logger
 
@@ -172,6 +173,7 @@ def run(cfg, conn):
 
     new_paths = [os.path.join(inbox, f) for f, _, is_retry in to_process if not is_retry]
     if new_paths:
+        activity.step(f"checking {len(new_paths)} new file(s) have finished copying")
         busy = files_still_being_written(new_paths)
         for p in busy:
             logger.info(f"{os.path.basename(p)}: still being copied into the inbox - "
@@ -184,7 +186,8 @@ def run(cfg, conn):
     logger.info(f"found {len(to_process)} file(s) to process in inbox "
                 f"({sum(1 for _, _, r in to_process if r)} retry(ies))")
     processed = 0
-    for fname, clip_id, is_retry in to_process:
+    for n, (fname, clip_id, is_retry) in enumerate(to_process, 1):
+        activity.step(f"converting clip {n} of {len(to_process)}")
         src_path = os.path.join(inbox, fname)
         if is_retry:
             db.update_clip(conn, clip_id, status="converting")
@@ -229,7 +232,7 @@ def _conversion_error(e):
 
 
 def _mark_convert_failed(conn, clip_id, err):
-    # lands on the Review tab flagged "Conversion failed" (with the Reconvert
+    # shows on the In Pipeline tab flagged "Conversion failed" (with the Reconvert
     # button), and run() retries it automatically on every pipeline pass
     db.update_clip(conn, clip_id, status="review", error_message=err, error_stage="convert")
 
@@ -290,7 +293,7 @@ def reconvert_clip(cfg, conn, clip_id):
         return True
     except Exception as e:  # noqa: BLE001
         # the old converted file may now be half-overwritten, so even a queued
-        # clip comes back to Review rather than risk posting a broken video
+        # clip comes back off the queue rather than risk posting a broken video
         err = _conversion_error(e)
         _mark_convert_failed(conn, clip_id, err)
         logger.error(f"{clip_id}: reconversion failed - {err}")

@@ -1,0 +1,14 @@
+{% extends "base.html" %}
+{% block content %}
+<h1>In Pipeline</h1>
+<div class="subtle">{{ clips|length }} clip(s) still being converted, analyzed or captioned. Each moves to
+  <a href="/review">Review</a> once it's finished. Failures at any step stay here, flagged, until fixed.</div>
+
+<div class="card-grid review-grid" style="margin-top:20px;">
+{% for c in clips %}
+  {% include "_clip_card.html" %}
+{% else %}
+  <p class="subtle">Nothing in the pipeline right now.</p>
+{% endfor %}
+</div>
+{% endblock %}

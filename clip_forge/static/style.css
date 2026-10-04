@@ -61,7 +61,7 @@ h1 { font-size: 26px; margin: 0 0 4px; }
 
 .stats-grid {
   display: grid;
-  grid-template-columns: repeat(6, 1fr);
+  grid-template-columns: repeat(7, 1fr);
   gap: 14px;
   margin: 20px 0 30px;
 }
@@ -137,6 +137,12 @@ input[type=text], input[type=password], textarea {
 .row-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 14px; }
 .row-actions .btn { flex: 0 0 auto; }
 .reason { color: #e08a85; font-size: 13px; margin: 8px 0; }
+.post-targets { margin-top: 14px; font-size: 13px; color: var(--muted); }
+.post-targets a { color: var(--blue); }
+.warn-text { color: var(--amber); }
+.queue-actions { white-space: nowrap; text-align: right; }
+.btn[disabled] { opacity: 0.45; cursor: not-allowed; }
+.progress-note { color: var(--blue); font-size: 13px; margin: 8px 0; }
 .ai-edit { border: 1px solid var(--border); border-radius: 6px; padding: 8px 12px; margin: 4px 0 8px; }
 .ai-edit summary { cursor: pointer; color: var(--muted); font-size: 13px; }
 .ai-edit[open] summary { margin-bottom: 4px; }
@@ -150,6 +156,31 @@ input[type=text], input[type=password], textarea {
 .checkbox-row { display: flex; align-items: center; gap: 8px; margin: 8px 0; font-size: 14px; }
 .field-row { display: flex; gap: 16px; }
 .field-row > div { flex: 1; min-width: 0; }
+
+.subnav-layout { display: flex; gap: 20px; align-items: flex-start; }
+.subnav { display: flex; flex-direction: column; gap: 2px; min-width: 190px; position: sticky; top: 12px; }
+.subnav-btn { display: flex; align-items: center; gap: 8px; background: none; border: none; border-left: 2px solid transparent;
+  color: var(--muted); font-size: 13px; padding: 9px 12px; text-align: left; cursor: pointer; border-radius: 0 6px 6px 0; }
+.subnav-btn:hover { color: var(--text); background: var(--panel); }
+.subnav-btn.active { color: var(--text); background: var(--panel); border-left-color: var(--blue); }
+.subnav-btn .pstate { margin-left: auto; font-size: 11px; color: var(--muted); }
+.subnav-panels { flex: 1; min-width: 0; }
+.pdot { width: 8px; height: 8px; border-radius: 50%; background: #444a55; flex: 0 0 auto; }
+.pdot.ready { background: var(--green); }
+.pdot.warn { background: var(--amber); }
+.setup-h { font-size: 12px; text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted); margin: 16px 0 6px; }
+.checklist { list-style: none; padding: 0; margin: 0; font-size: 13px; }
+.checklist li { padding: 4px 0; display: flex; gap: 8px; align-items: baseline; flex-wrap: wrap; }
+.checklist .tick { width: 14px; font-weight: 700; }
+.checklist .ok .tick { color: var(--green); }
+.checklist .missing .tick { color: var(--red); }
+.checklist .pending .tick { color: var(--muted); }
+.setup-guide ol, .setup-guide ul { padding-left: 20px; font-size: 14px; line-height: 1.7; }
+.setup-guide li { margin-bottom: 6px; }
+.setup-guide a { color: var(--blue); }
+.setup-guide pre { background: #11141a; border: 1px solid var(--border); border-radius: 6px; padding: 8px 10px;
+  font-size: 12px; margin: 6px 0; white-space: pre-wrap; }
+@media (max-width: 760px) { .subnav-layout { flex-direction: column; } .subnav { position: static; width: 100%; } }
 
 .tabs { display: flex; gap: 4px; border-bottom: 1px solid var(--border); margin: 20px 0 24px; flex-wrap: wrap; }
 .tab-btn {
@@ -170,6 +201,16 @@ select {
 .flash-msg a { color: inherit; font-weight: 600; }
 .setup-steps { margin: 0 0 6px; padding-left: 20px; font-size: 14px; line-height: 1.8; }
 .setup-steps a, .settings-section p a { color: var(--blue); }
+
+.forge-state { display: inline-flex; align-items: center; gap: 8px; margin: 2px 0 8px; padding: 6px 12px;
+  border-radius: 999px; border: 1px solid var(--border); background: var(--panel); font-size: 13px; }
+.forge-dot { width: 9px; height: 9px; border-radius: 50%; background: var(--muted); flex: 0 0 auto; }
+.forge-label { font-weight: 600; }
+.forge-detail { color: var(--muted); }
+.forge-state.running { border-color: var(--amber); }
+.forge-state.running .forge-dot { background: var(--amber); animation: forge-pulse 1.2s ease-in-out infinite; }
+.forge-state.running .forge-label { color: var(--amber); }
+@keyframes forge-pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.3; } }
 
 .status-dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: var(--green); margin-right: 8px; }
 .footer-status { text-align: center; color: var(--muted); font-size: 13px; margin-top: 20px; }

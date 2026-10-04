@@ -10,7 +10,7 @@
   {% endfor %}
 </div>
 
-<form method="post" action="/settings/save">
+<form method="post" action="/settings/save" id="settings-form">
 
   {# ---------------- VIDEO ---------------- #}
   <div class="tab-panel" data-tab-panel="video">
@@ -133,27 +133,62 @@
 
   {# ---------------- POSTING ---------------- #}
   <div class="tab-panel" data-tab-panel="posting" style="display:none;">
+   <div class="subnav-layout">
+    <nav class="subnav">
+      <button type="button" class="subnav-btn active" data-subtab="schedule">Schedule</button>
+      {% for p in platforms %}
+        <button type="button" class="subnav-btn" data-subtab="{{ p.id }}">
+          <span class="pdot {{ 'ready' if p.enabled and p.ready else ('warn' if p.enabled else 'off') }}"></span>{{ p.label }}
+          <span class="pstate">{{ ('on' if p.ready else 'needs setup') if p.enabled else 'off' }}</span>
+        </button>
+      {% endfor %}
+    </nav>
+    <div class="subnav-panels">
+    <div class="subtab-panel" data-subtab-panel="schedule">
     <div class="settings-section">
       <h3>Posting Schedule</h3>
       <div class="checkbox-row"><input type="checkbox" name="posting.enabled" {{ 'checked' if get(raw, 'posting.enabled') }}> Posting enabled</div>
-      <div class="checkbox-row"><input type="checkbox" name="posting.dry_run" {{ 'checked' if get(raw, 'posting.dry_run') }}> Dry run (log only, don't actually post)</div>
+      <div class="checkbox-row"><input type="checkbox" name="posting.dry_run" {{ 'checked' if get(raw, 'posting.dry_run') }}> Dry run (log what would be posted, upload nothing, and send the clip back to Review)</div>
       <div class="field-row">
         <div><label class="field-label">Daily post time (24h)</label>
           <input type="text" name="posting.daily_time" value="{{ get(raw, 'posting.daily_time') }}"></div>
         <div><label class="field-label">Timezone</label>
           <input type="text" name="posting.timezone" value="{{ get(raw, 'posting.timezone') }}"></div>
       </div>
+      <p class="subtle">Each clip is posted to every platform switched on in the list on the left. Keep
+        <b>Dry run</b> on until you've set up a platform and are ready for real posts.</p>
+    </div>
     </div>
 
-    <div class="settings-section">
-      <h3>Accounts</h3>
-      <div class="checkbox-row"><input type="checkbox" name="posting.accounts.youtube.enabled" {{ 'checked' if get(raw, 'posting.accounts.youtube.enabled') }}> YouTube</div>
-      <div class="checkbox-row"><input type="checkbox" name="posting.accounts.facebook.enabled" {{ 'checked' if get(raw, 'posting.accounts.facebook.enabled') }}> Facebook</div>
-      <div class="checkbox-row"><input type="checkbox" name="posting.accounts.instagram.enabled" {{ 'checked' if get(raw, 'posting.accounts.instagram.enabled') }}> Instagram</div>
-      <div class="checkbox-row"><input type="checkbox" name="posting.accounts.tiktok.enabled" {{ 'checked' if get(raw, 'posting.accounts.tiktok.enabled') }}> TikTok</div>
-      <div class="checkbox-row"><input type="checkbox" name="posting.accounts.twitter.enabled" {{ 'checked' if get(raw, 'posting.accounts.twitter.enabled') }}> Twitter / X</div>
-      <p class="subtle">Each platform needs credentials set as environment variables - see the README and the matching file in <code>poster/</code>.</p>
+    {% for p in platforms %}
+    <div class="subtab-panel" data-subtab-panel="{{ p.id }}" style="display:none;">
+      <div class="settings-section">
+        <h3>{{ p.label }}</h3>
+        <div class="checkbox-row"><input type="checkbox" name="posting.accounts.{{ p.id }}.enabled"
+          {{ 'checked' if get(raw, 'posting.accounts.' ~ p.id ~ '.enabled') }}> Post clips to {{ p.label }}</div>
+        {% if p.enabled and not p.ready %}
+          <p class="reason">Switched on, but setup isn't finished - posts to {{ p.label }} will fail until
+            everything below is ticked.</p>
+        {% endif %}
+        <h4 class="setup-h">Setup checklist</h4>
+        <ul class="checklist">
+          {% for c in p.checks %}
+            <li class="{{ 'ok' if c.present else ('missing' if c.required else 'pending') }}">
+              <span class="tick">{{ '✓' if c.present else ('✗' if c.required else '…') }}</span>
+              <code>{{ c.name }}</code>
+              {% if c.kind == 'env' %}<span class="subtle">in <code>.env</code></span>{% endif %}
+              {% if c.note %}<span class="subtle">&mdash; {{ c.note }}</span>{% endif %}
+            </li>
+          {% endfor %}
+        </ul>
+        <p class="subtle">After editing <code>.env</code> or adding a file, reload this page &mdash; no restart needed.
+          Only whether each value is set is shown here, never the value itself.</p>
+      </div>
+      {% include "_platform_setup.html" %}
     </div>
+    {% endfor %}
+    </div>
+   </div>
   </div>
 
   {# ---------------- DISCORD ---------------- #}
@@ -215,13 +250,33 @@
 </form>
 
 <script>
+// Tabs (and Posting's per-platform sub-pages) are remembered in the URL hash,
+// e.g. #posting/youtube, so saving or reloading comes back to the same page.
+function showTab(tab, sub) {
+  if (!document.querySelector('[data-tab-panel="' + tab + '"]')) tab = 'video';
+  document.querySelectorAll('.tab-btn').forEach(function(b) { b.classList.toggle('active', b.dataset.tab === tab); });
+  document.querySelectorAll('.tab-panel').forEach(function(p) { p.style.display = p.dataset.tabPanel === tab ? 'block' : 'none'; });
+  if (tab === 'posting') {
+    if (!document.querySelector('[data-subtab-panel="' + sub + '"]')) sub = 'schedule';
+    document.querySelectorAll('.subnav-btn').forEach(function(b) { b.classList.toggle('active', b.dataset.subtab === sub); });
+    document.querySelectorAll('.subtab-panel').forEach(function(p) { p.style.display = p.dataset.subtabPanel === sub ? 'block' : 'none'; });
+  }
+  const hash = '#' + tab + (tab === 'posting' ? '/' + sub : '');
+  history.replaceState(null, '', hash);
+  // a redirect without its own #fragment keeps this one, so Save returns here
+  document.getElementById('settings-form').action = '/settings/save' + hash;
+}
+function currentSub() {
+  const active = document.querySelector('.subnav-btn.active');
+  return active ? active.dataset.subtab : 'schedule';
+}
 document.querySelectorAll('.tab-btn').forEach(function(btn) {
-  btn.addEventListener('click', function() {
-    document.querySelectorAll('.tab-btn').forEach(function(b) { b.classList.remove('active'); });
-    document.querySelectorAll('.tab-panel').forEach(function(p) { p.style.display = 'none'; });
-    btn.classList.add('active');
-    document.querySelector('[data-tab-panel="' + btn.dataset.tab + '"]').style.display = 'block';
-  });
+  btn.addEventListener('click', function() { showTab(btn.dataset.tab, currentSub()); });
 });
+document.querySelectorAll('.subnav-btn').forEach(function(btn) {
+  btn.addEventListener('click', function() { showTab('posting', btn.dataset.subtab); });
+});
+const initial = location.hash.slice(1).split('/');
+showTab(initial[0] || 'video', initial[1]);
 </script>
 {% endblock %}

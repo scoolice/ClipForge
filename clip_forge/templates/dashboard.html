@@ -3,6 +3,11 @@
 <div style="display:flex; justify-content:space-between; align-items:flex-start;">
   <div>
     <h1>Pipeline Status</h1>
+    <div class="forge-state idle" id="forge-state">
+      <span class="forge-dot"></span>
+      <span class="forge-label" id="forge-label">Checking&hellip;</span>
+      <span class="forge-detail" id="forge-detail"></span>
+    </div>
     <div class="subtle" id="last-refreshed">Last refreshed: just now</div>
   </div>
   <div class="actions">
@@ -14,6 +19,7 @@
 
 <div class="stats-grid">
   <div class="stat-card"><div class="num" id="c-inbox">{{ counts.inbox }}</div><div class="label">INBOX</div></div>
+  <div class="stat-card"><div class="num" id="c-pipeline">{{ counts.pipeline }}</div><div class="label">IN PIPELINE</div></div>
   <div class="stat-card orange"><div class="num" id="c-review">{{ counts.review }}</div><div class="label">REVIEW</div></div>
   <div class="stat-card blue"><div class="num" id="c-queue">{{ counts.queue }}</div><div class="label">QUEUE</div></div>
   <div class="stat-card green"><div class="num" id="c-posted">{{ counts.posted }}</div><div class="label">POSTED</div></div>
@@ -30,7 +36,7 @@
 <h3 style="font-size:14px; color:var(--muted); text-transform:uppercase; letter-spacing:0.05em;">Recent Activity</h3>
 <div class="log-box" id="log-box">Connecting...</div>
 
-<div class="footer-status"><span class="status-dot" id="status-dot"></span><span id="status-text">Clip Forge is running</span></div>
+<div class="footer-status"><span class="status-dot" id="status-dot"></span><span id="status-text">Connecting to Clip Forge&hellip;</span></div>
 
 <script>
 function openInbox() {
@@ -64,6 +70,7 @@ function appendLogLine(line) {
 
 function applyCounts(counts) {
   document.getElementById('c-inbox').textContent = counts.inbox;
+  document.getElementById('c-pipeline').textContent = counts.pipeline;
   document.getElementById('c-review').textContent = counts.review;
   document.getElementById('c-queue').textContent = counts.queue;
   document.getElementById('c-posted').textContent = counts.posted;
@@ -71,11 +78,46 @@ function applyCounts(counts) {
   document.getElementById('c-errors').textContent = counts.errors;
 }
 
+let forgeActivity = null;
+
+function fmtElapsed(seconds) {
+  seconds = Math.max(0, Math.floor(seconds));
+  const m = Math.floor(seconds / 60), s = seconds % 60;
+  return m ? m + 'm ' + String(s).padStart(2, '0') + 's' : s + 's';
+}
+
+function fmtTime(iso) {
+  return new Date(iso).toLocaleTimeString([], {hour: '2-digit', minute: '2-digit'});
+}
+
+function renderActivity() {
+  const a = forgeActivity;
+  if (!a) return;
+  const box = document.getElementById('forge-state');
+  const label = document.getElementById('forge-label');
+  const detail = document.getElementById('forge-detail');
+  if (a.job) {
+    box.className = 'forge-state running';
+    const name = a.job.label.charAt(0).toUpperCase() + a.job.label.slice(1);
+    label.textContent = 'Running \u2014 ' + name;
+    detail.textContent = (a.job.step ? a.job.step + ' \u00b7 ' : '')
+      + fmtElapsed(Date.now() / 1000 - a.job.started);
+  } else {
+    box.className = 'forge-state idle';
+    label.textContent = 'Idle';
+    const parts = [];
+    if (a.next_run) parts.push('next auto-run ' + fmtTime(a.next_run));
+    if (a.next_post) parts.push('next post ' + fmtTime(a.next_post));
+    detail.textContent = parts.join(' \u00b7 ');
+  }
+}
+setInterval(renderActivity, 1000);  // keeps the elapsed timer ticking
+
 function connect() {
   const source = new EventSource('/api/stream');
   source.onopen = function() {
     document.getElementById('status-dot').style.background = 'var(--green)';
-    document.getElementById('status-text').textContent = 'Clip Forge is running \u2014 live';
+    document.getElementById('status-text').textContent = 'Connected \u2014 live updates';
   };
   source.onmessage = function(event) {
     const data = JSON.parse(event.data);
@@ -83,6 +125,9 @@ function connect() {
       appendLogLine(data.line);
     } else if (data.type === 'counts') {
       applyCounts(data.counts);
+    } else if (data.type === 'activity') {
+      forgeActivity = data.activity;
+      renderActivity();
     }
   };
   source.onerror = function() {

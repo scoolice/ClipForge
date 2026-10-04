@@ -12,11 +12,50 @@ IMPORTANT REAL-WORLD LIMITS (not a bug in this code, these are the platforms' ru
 
 Keep config.posting.dry_run: true until you've configured and smoke-tested each platform you enable.
 """
+import os
 import json
 import importlib
 
+import activity
 import db
 from logger import get_logger
+
+_HERE = os.path.dirname(os.path.abspath(__file__))
+
+# What each platform needs before it can post. Shown as a checklist on its
+# Settings -> Posting page (values are never shown, only whether they're set).
+PLATFORM_SETUP = {
+    "youtube": {"label": "YouTube", "env": [], "files": [
+        ("youtube_client_secret.json", "OAuth client file downloaded from Google Cloud", True),
+        ("youtube_token.json", "saved sign-in - created the first time it posts", False),
+    ]},
+    "facebook": {"label": "Facebook", "files": [],
+                 "env": ["META_PAGE_ID", "META_PAGE_ACCESS_TOKEN"]},
+    "instagram": {"label": "Instagram", "files": [],
+                  "env": ["META_IG_USER_ID", "META_PAGE_ACCESS_TOKEN", "META_PUBLIC_VIDEO_URL_BASE"]},
+    "tiktok": {"label": "TikTok", "files": [], "env": ["TIKTOK_ACCESS_TOKEN"]},
+    "twitter": {"label": "Twitter / X", "files": [],
+                "env": ["TWITTER_API_KEY", "TWITTER_API_SECRET", "TWITTER_ACCESS_TOKEN", "TWITTER_ACCESS_SECRET"]},
+}
+
+
+def setup_status(cfg):
+    """[{id, label, enabled, ready, checks: [{name, kind, note, required, present}]}]
+    for every platform, in display order."""
+    accounts = cfg["posting"].get("accounts") or {}
+    out = []
+    for pid, spec in PLATFORM_SETUP.items():
+        checks = [{"name": var, "kind": "env", "note": "", "required": True,
+                   "present": bool((os.environ.get(var) or "").strip())} for var in spec["env"]]
+        checks += [{"name": f"poster/{fname}", "kind": "file", "note": note, "required": required,
+                    "present": os.path.exists(os.path.join(_HERE, fname))}
+                   for fname, note, required in spec["files"]]
+        out.append({"id": pid, "label": spec["label"],
+                    "enabled": bool((accounts.get(pid) or {}).get("enabled")),
+                    "ready": all(c["present"] for c in checks if c["required"]),
+                    "checks": checks})
+    return out
+
 
 PLATFORM_MODULES = {
     "youtube": "poster.youtube",
@@ -38,22 +77,28 @@ def post_clip(cfg, conn, clip):
         logger.warning("POSTER_ACCOUNTS is blank -- nothing is enabled in config.yaml posting.accounts")
         return False
 
+    if cfg["posting"].get("dry_run", True):
+        # a rehearsal: log what would happen, upload nothing, and hand the clip back
+        # to Review instead of marking it posted - otherwise every test post would
+        # silently use up a real clip
+        for name in platforms:
+            logger.info(f"[DRY RUN] would post '{clip['title']}' to {name}")
+        db.update_clip(conn, clip["id"], status="review",
+                        platforms_json=json.dumps({n: {"ok": True, "info": "dry_run"} for n in platforms}))
+        logger.info(f"{clip['id']}: dry run - nothing was uploaded, clip returned to Review")
+        return False
+
     logger.info(f"posting to {len(platforms)} account(s): {', '.join(platforms)}")
     results = {}
     any_ok = False
-    dry_run = cfg["posting"].get("dry_run", True)
 
     for name in platforms:
+        activity.step(f"posting to {name}")
         module_path = PLATFORM_MODULES.get(name)
         if not module_path:
             results[name] = {"ok": False, "info": "unknown platform"}
             continue
         try:
-            if dry_run:
-                logger.info(f"[DRY RUN] would post '{clip['title']}' to {name}")
-                results[name] = {"ok": True, "info": "dry_run"}
-                any_ok = True
-                continue
             mod = importlib.import_module(module_path)
             ok, info = mod.post(cfg, clip, platform=name)
             results[name] = {"ok": ok, "info": info}

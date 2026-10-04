@@ -32,7 +32,9 @@ def run_all(cfg=None, conn=None):
     return db.counts(conn)
 
 
-def run_post(cfg=None, conn=None, force=False):
+def run_post(cfg=None, conn=None, force=False, clip_id=None):
+    """Posts the oldest queued clip, or a specific queued clip if clip_id is given
+    (the Queue page's Post Now button)."""
     cfg = cfg or cfgmod.load_config()
     conn = conn or db.connect(cfg)
     logger = get_logger(cfg, "clip_forge.stage5")
@@ -41,7 +43,13 @@ def run_post(cfg=None, conn=None, force=False):
         logger.info("posting disabled in config -- nothing to do. Use --force to override.")
         return False
 
-    clip = db.oldest_queue_item(conn)
+    if clip_id:
+        clip = db.get_clip(conn, clip_id)
+        if not clip or clip["status"] != "queue":
+            logger.warning(f"post now: clip {clip_id} is no longer in the queue -- nothing posted")
+            return False
+    else:
+        clip = db.oldest_queue_item(conn)
     if not clip:
         logger.info("queue is empty -- nothing to post")
         return False

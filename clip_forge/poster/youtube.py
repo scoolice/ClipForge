@@ -14,6 +14,7 @@ SCOPES = ["https://www.googleapis.com/auth/youtube.upload"]
 HERE = os.path.dirname(os.path.abspath(__file__))
 CLIENT_SECRET_FILE = os.path.join(HERE, "youtube_client_secret.json")
 TOKEN_FILE = os.path.join(HERE, "youtube_token.json")
+SIGN_IN_TIMEOUT_SECONDS = 300
 
 
 def _get_service():
@@ -34,7 +35,18 @@ def _get_service():
                     f"Missing {CLIENT_SECRET_FILE}. See poster/youtube.py setup instructions."
                 )
             flow = InstalledAppFlow.from_client_secrets_file(CLIENT_SECRET_FILE, SCOPES)
-            creds = flow.run_local_server(port=0)
+            # Without a time limit, a sign-in that never completes (closed tab, or Google's
+            # "Access blocked" page, which never redirects back) blocks this post - and every
+            # other pipeline job queued behind it - until Clip Forge is restarted.
+            try:
+                creds = flow.run_local_server(port=0, timeout_seconds=SIGN_IN_TIMEOUT_SECONDS)
+            except Exception as e:  # noqa: BLE001 - WSGITimeoutError, or the user denying access
+                raise RuntimeError(
+                    f"YouTube sign-in wasn't completed ({e.__class__.__name__}). If Google showed "
+                    "'Access blocked: ... has not completed the Google verification process', add "
+                    "the Google account you sign in with as a Test user (Google Cloud Console -> "
+                    "Google Auth Platform -> Audience -> Test users), then post again."
+                ) from e
         with open(TOKEN_FILE, "w", encoding="utf-8") as f:
             f.write(creds.to_json())
     return build("youtube", "v3", credentials=creds)

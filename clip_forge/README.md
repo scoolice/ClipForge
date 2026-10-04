@@ -71,16 +71,21 @@ Then open **http://127.0.0.1:5151**. Drop video files into the inbox folder (or
 click "Open Inbox Folder" on the dashboard), then click **Run Pipeline Now** —
 or just wait, it auto-runs every `pipeline.run_interval_minutes` (default hourly).
 
-Clips that pass analysis land on the **Review** tab where you edit the
-title/caption/hashtags/tags and click **Approve** (moves to Queue) or **Reject**.
+While clips are being converted, analyzed and captioned they show on the
+**In Pipeline** tab, along with any that failed a step (flagged, with the button
+that fixes it). Once a clip has passed analysis and has captions it moves to the
+**Review** tab, where you can correct the AI's game/score/flags, edit the
+title/caption/hashtags/tags, and click **Approve** (moves to Queue) or **Reject**.
 Approved clips post automatically once a day at `posting.daily_time`, or click
 **Force Post Now** to post immediately.
 
 ## 5. Connecting real posting accounts
 
 Each platform has real API requirements — these aren't optional config, they're how the
-platforms work. Toggle each one on in **Settings → Posting** once you've completed its
-setup below, and keep `posting.dry_run` on until you've smoke-tested a real post.
+platforms work. Each platform has its own page under **Settings → Posting** with these
+same steps, a live checklist of which credentials Clip Forge can find, and the switch to
+turn it on. Keep `posting.dry_run` on until you've smoke-tested a real post: in dry run,
+posting only logs what would be posted, uploads nothing, and sends the clip back to Review.
 
 ### YouTube
 
@@ -88,7 +93,7 @@ setup below, and keep `posting.dry_run` on until you've smoke-tested a real post
    enable the **YouTube Data API v3**.
 2. Create OAuth client credentials of type **Desktop app**. Download the JSON file and
    save it as `poster/youtube_client_secret.json` (this file is gitignored — never share it).
-3. Turn on YouTube in **Settings → Posting → Accounts**, then run the pipeline. The first
+3. Turn on YouTube in **Settings → Posting → YouTube**, then run the pipeline. The first
    time it tries to post, a browser window opens asking you to log into the YouTube channel
    you want to post to. This creates `poster/youtube_token.json` so future posts don't need
    you to log in again.
@@ -107,7 +112,7 @@ No environment variables needed for YouTube — the two JSON files above handle 
    TWITTER_ACCESS_TOKEN=
    TWITTER_ACCESS_SECRET=
    ```
-4. Turn on Twitter/X in **Settings → Posting → Accounts**.
+4. Turn on Twitter/X in **Settings → Posting → Twitter / X**.
 
 ### Facebook
 
@@ -119,7 +124,7 @@ No environment variables needed for YouTube — the two JSON files above handle 
    META_PAGE_ID=
    META_PAGE_ACCESS_TOKEN=
    ```
-4. Turn on Facebook in **Settings → Posting → Accounts**.
+4. Turn on Facebook in **Settings → Posting → Facebook**.
 
 ### Instagram
 
@@ -130,7 +135,7 @@ No environment variables needed for YouTube — the two JSON files above handle 
    META_IG_USER_ID=
    META_PUBLIC_VIDEO_URL_BASE=
    ```
-4. Turn on Instagram in **Settings → Posting → Accounts**.
+4. Turn on Instagram in **Settings → Posting → Instagram**.
 
 **Important limitation:** Instagram's API requires the video to be reachable at a public
 URL at the moment it publishes. Since Clip Forge runs locally, `META_PUBLIC_VIDEO_URL_BASE`
@@ -146,7 +151,7 @@ platform specifically.
    ```
    TIKTOK_ACCESS_TOKEN=
    ```
-3. Turn on TikTok in **Settings → Posting → Accounts**.
+3. Turn on TikTok in **Settings → Posting → TikTok**.
 
 **Important limitation:** until TikTok audits and approves your app for direct public
 posting, uploads land as a **private draft** in the creator's TikTok inbox rather than

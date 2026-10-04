@@ -3,6 +3,7 @@ that have been analyzed (status='review') and have a description but no title ye
 """
 import json
 
+import activity
 import db
 from logger import get_logger
 from stage2_analyze import _client, validate_model_name, call_with_model_fallback, AllModelsOutOfQuota
@@ -77,8 +78,9 @@ def run(cfg, conn):
     processed = 0
     brand_tag = cfg["metadata"].get("brand_tag") or ""
 
-    for clip in needing:
+    for n, clip in enumerate(needing, 1):
         clip_id = clip["id"]
+        activity.step(f"writing captions for clip {n} of {len(needing)}")
         try:
             if client is None:
                 client = _client(cfg)

@@ -1,0 +1,112 @@
+{# Setup guide for one posting platform. Expects `p` from poster.setup_status(). #}
+<div class="settings-section setup-guide">
+{% if p.id == 'youtube' %}
+  <h3>How to set up YouTube</h3>
+  <ol>
+    <li>Go to <a href="https://console.cloud.google.com/" target="_blank" rel="noopener">Google Cloud Console</a>
+      and create a project (any name, e.g. "Clip Forge").</li>
+    <li>Open <b>APIs &amp; Services &rarr; Library</b>, search for <b>YouTube Data API v3</b> and click <b>Enable</b>.</li>
+    <li>Open <b>Google Auth Platform</b> (called <b>OAuth consent screen</b> in older layouts). Choose <b>External</b>
+      and fill in the app name and your email. Then go to <b>Audience &rarr; Test users &rarr; Add users</b> and add
+      the email of the Google account you'll sign in with (the one that owns or manages your YouTube channel).
+      <b>Without this, signing in fails with "Access blocked: ... has not completed the Google verification process"
+      (Error 403: access_denied).</b></li>
+    <li>Open <b>APIs &amp; Services &rarr; Credentials &rarr; Create credentials &rarr; OAuth client ID</b>, choose
+      application type <b>Desktop app</b>, and download the JSON file.</li>
+    <li>Rename it to <code>youtube_client_secret.json</code> and put it in the <code>clip_forge/poster/</code> folder.</li>
+    <li>Switch YouTube on above and save. The first time Clip Forge posts, a browser window opens on this PC &mdash;
+      sign in to your channel and allow access. That creates <code>youtube_token.json</code>, so later posts don't ask again.</li>
+  </ol>
+  <h4 class="setup-h">Good to know</h4>
+  <ul>
+    <li><b>Uploads start out private.</b> YouTube forces videos uploaded through an unverified API project to private
+      until the project passes Google's API compliance audit. You can publish them by hand in YouTube Studio meanwhile.</li>
+    <li><b>About 6 uploads a day.</b> The default API quota is 10,000 units/day and each upload costs about 1,600.</li>
+    <li>While the consent screen is in "Testing" mode, the sign-in expires after 7 days. If posting starts failing
+      with an auth error, delete <code>poster/youtube_token.json</code> and it will ask you to sign in again.</li>
+  </ul>
+
+{% elif p.id == 'facebook' %}
+  <h3>How to set up Facebook</h3>
+  <p class="subtle">Posts go to a Facebook <b>Page</b> you manage (not a personal profile).</p>
+  <ol>
+    <li>Go to <a href="https://developers.facebook.com/apps/" target="_blank" rel="noopener">Meta for Developers &rarr; My Apps</a>
+      and create an app (type <b>Business</b>).</li>
+    <li>Open the <a href="https://developers.facebook.com/tools/explorer/" target="_blank" rel="noopener">Graph API Explorer</a>,
+      pick your app, and generate a <b>User token</b> with the permissions <code>pages_show_list</code>,
+      <code>pages_read_engagement</code> and <code>pages_manage_posts</code>.</li>
+    <li>Turn it into a long-lived token with the
+      <a href="https://developers.facebook.com/tools/debug/accesstoken/" target="_blank" rel="noopener">Access Token Debugger</a>
+      (<b>Extend Access Token</b>).</li>
+    <li>Back in the Explorer, with the long-lived token, request <code>me/accounts</code>. Find your Page in the result
+      and copy its <code>id</code> and <code>access_token</code> &mdash; a Page token made this way doesn't expire.</li>
+    <li>Add them to <code>.env</code> in the Clip Forge folder:
+      <pre>META_PAGE_ID=your-page-id
+META_PAGE_ACCESS_TOKEN=your-page-token</pre></li>
+    <li>Reload this page to check both are ticked, then switch Facebook on above and save.</li>
+  </ol>
+
+{% elif p.id == 'instagram' %}
+  <h3>How to set up Instagram</h3>
+  <p class="reason">Instagram needs one extra thing Clip Forge can't provide on its own: the video has to be
+    downloadable from a <b>public web address</b> at the moment it's published. Instagram's servers fetch it from
+    there &mdash; there's no way to upload the file directly. Read step 5 before starting.</p>
+  <ol>
+    <li>Your Instagram account must be a <b>Business</b> or <b>Creator</b> account, linked to a Facebook Page
+      (Instagram app &rarr; Settings &rarr; Account type and tools).</li>
+    <li>Set up Facebook first (see the Facebook page) &mdash; Instagram uses the same Meta app and
+      <code>META_PAGE_ACCESS_TOKEN</code>. When generating the token, also include <code>instagram_basic</code>
+      and <code>instagram_content_publish</code>.</li>
+    <li>Find your Instagram account ID: in the Graph API Explorer request
+      <code>your-page-id?fields=instagram_business_account</code> and copy the <code>id</code> inside it.</li>
+    <li>Add it to <code>.env</code>: <pre>META_IG_USER_ID=your-instagram-account-id</pre></li>
+    <li>Make your converted clips reachable at a public address &mdash; for example by syncing the
+      <code>data/converted</code> folder to a Cloudflare R2 or Amazon S3 bucket with public access. Clip Forge
+      posts <code>&lt;that address&gt;/&lt;clip id&gt;.mp4</code>. Add the folder's address to <code>.env</code>:
+      <pre>META_PUBLIC_VIDEO_URL_BASE=https://your-bucket.example.com/clips</pre></li>
+    <li>Reload this page to check everything is ticked, then switch Instagram on above and save.</li>
+  </ol>
+  <h4 class="setup-h">Good to know</h4>
+  <ul>
+    <li>Clips are published as Reels.</li>
+    <li>Instagram limits how many posts an app can publish per 24 hours &mdash; far above one a day, so it won't matter here.</li>
+  </ul>
+
+{% elif p.id == 'tiktok' %}
+  <h3>How to set up TikTok</h3>
+  <ol>
+    <li>Go to <a href="https://developers.tiktok.com/" target="_blank" rel="noopener">TikTok for Developers</a>,
+      create an app, and add the <b>Login Kit</b> and <b>Content Posting API</b> products.</li>
+    <li>Request the <code>video.publish</code> scope.</li>
+    <li>Sign in with the TikTok account you want to post to through your app's login flow, to get an access token.</li>
+    <li>Add it to <code>.env</code>: <pre>TIKTOK_ACCESS_TOKEN=your-access-token</pre></li>
+    <li>Reload this page to check it's ticked, then switch TikTok on above and save.</li>
+  </ol>
+  <h4 class="setup-h">Good to know</h4>
+  <ul>
+    <li><b>Posts are private until TikTok audits your app.</b> Unaudited apps can only post videos visible to the
+      account owner. Once TikTok approves your app for public posting, this restriction lifts. Clip Forge can't get around it.</li>
+    <li><b>Access tokens expire after 24 hours</b>, and Clip Forge doesn't renew them automatically yet &mdash; you'll
+      need to paste a fresh token into <code>.env</code> before each day's post.</li>
+  </ul>
+
+{% elif p.id == 'twitter' %}
+  <h3>How to set up Twitter / X</h3>
+  <ol>
+    <li>Sign up at the <a href="https://developer.x.com/" target="_blank" rel="noopener">X Developer Portal</a>.
+      <b>Uploading video needs a paid API plan</b> &mdash; the free plan can't attach videos to posts.</li>
+    <li>Create a Project and an App inside it.</li>
+    <li>In the app's <b>User authentication settings</b>, set app permissions to <b>Read and write</b>.</li>
+    <li>On the app's <b>Keys and tokens</b> page, generate the <b>API Key and Secret</b> and the <b>Access Token and
+      Secret</b>. Generate the access token <i>after</i> switching to Read and write, or it won't be allowed to post.</li>
+    <li>Add all four to <code>.env</code>:
+      <pre>TWITTER_API_KEY=...
+TWITTER_API_SECRET=...
+TWITTER_ACCESS_TOKEN=...
+TWITTER_ACCESS_SECRET=...</pre></li>
+    <li>Reload this page to check all four are ticked, then switch Twitter / X on above and save.</li>
+  </ol>
+{% endif %}
+  <p class="subtle">Keep <b>Dry run</b> (Posting &rarr; Schedule) on until you've finished setup, then turn it off and use
+    <b>Force Post Now</b> on the dashboard to try one real post.</p>
+</div>

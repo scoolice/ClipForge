@@ -3,9 +3,11 @@
 Statuses: converting -> converted -> review -> queue -> posted
                                   \\-> rejected (restorable to review)
 
-Failures never get a status of their own. A failed clip stays visible on the
-Review tab with error_message set and error_stage saying which step failed
-('convert', 'analyze', 'metadata' or 'post'), so it can be fixed from there.
+Failures never get a status of their own. A failed clip keeps status 'review'
+with error_message set and error_stage saying which step failed ('convert',
+'analyze', 'quota', 'metadata' or 'post'), so it stays visible and fixable: on
+the In Pipeline tab for processing failures, on Review for posting failures
+(see review_ready()).
 """
 import sqlite3
 import json
@@ -64,8 +66,8 @@ def _migrate(conn):
         conn.execute("ALTER TABLE clips ADD COLUMN game TEXT")
     if "error_stage" not in existing_cols:
         conn.execute("ALTER TABLE clips ADD COLUMN error_stage TEXT")
-    # older versions parked failures in a hidden 'error' status - move them onto
-    # the Review tab. A clip with posted_at set got that far, so it failed posting.
+    # older versions parked failures in a hidden 'error' status - make them visible
+    # again. A clip with posted_at set got that far, so it failed posting.
     conn.execute(
         "UPDATE clips SET status = 'review', "
         "error_stage = CASE WHEN posted_at IS NOT NULL THEN 'post' ELSE 'convert' END, "
@@ -133,6 +135,39 @@ def counts(conn):
     with _lock:
         rows = conn.execute("SELECT status, COUNT(*) as n FROM clips GROUP BY status").fetchall()
     return {r["status"]: r["n"] for r in rows}
+
+
+# error stages that mean the clip hasn't made it all the way through processing
+# yet. A posting failure doesn't count: that clip was fully processed and needs
+# re-approving on the Review tab.
+_UNFINISHED_ERROR_STAGES = ("convert", "analyze", "quota", "metadata")
+
+
+def review_ready(clip):
+    """True once a clip has been converted, analyzed and given captions, with no
+    processing failure outstanding - i.e. it belongs on the Review tab rather
+    than In Pipeline."""
+    return (clip["status"] == "review"
+            and bool(clip.get("converted_path"))
+            and (clip.get("score") is not None or bool(clip.get("description")))
+            and bool(clip.get("title"))
+            and not (clip.get("error_message") and clip.get("error_stage") in _UNFINISHED_ERROR_STAGES))
+
+
+def review_and_pipeline(conn):
+    """Returns (ready_for_review, in_pipeline). In Pipeline holds every clip
+    still being processed - converting, waiting for analysis or captions, or
+    stuck on a failure at one of those steps."""
+    with _lock:
+        rows = conn.execute(
+            "SELECT * FROM clips WHERE status IN ('converting', 'converted', 'review') "
+            "ORDER BY created_at DESC"
+        ).fetchall()
+    ready, in_pipeline = [], []
+    for row in rows:
+        clip = dict(row)
+        (ready if review_ready(clip) else in_pipeline).append(clip)
+    return ready, in_pipeline
 
 
 def error_count(conn):
