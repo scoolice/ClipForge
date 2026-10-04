@@ -71,6 +71,12 @@ FIELDS = [
     ("pipeline.port", "int", "server", 5151),
 ]
 
+# Kept in config.yaml (and backfilled by ensure_defaults) but not shown on the
+# Settings page - internal plumbing nobody should need to change, like the
+# *names* of the environment variables that hold secrets. Saving the Settings
+# page leaves these untouched.
+HIDDEN = {"gemini.api_key_env", "discord.bot_token_env"}
+
 TABS = [
     ("video", "Video"),
     ("gemini", "AI / Gemini"),

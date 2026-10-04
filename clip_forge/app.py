@@ -487,7 +487,27 @@ def settings():
     cfgmod.reload_env()  # so credentials just added to .env show as found
     return render_template("settings.html", raw=raw, counts=counts_full(),
                             fields=config_fields.FIELDS, tabs=config_fields.TABS,
-                            get=config_fields.get_nested, platforms=poster.setup_status(CFG))
+                            get=config_fields.get_nested, platforms=poster.setup_status(CFG),
+                            discord=_discord_setup())
+
+
+def _discord_setup():
+    import importlib.util
+    import discord_watcher
+    dcfg = CFG.get("discord") or {}
+    token = cfgmod.env_value(dcfg.get("bot_token_env") or "DISCORD_BOT_TOKEN")
+    return {
+        "status": discord_watcher.status(),
+        "token_hint": f"…{token[-4:]}" if token else None,
+        "checks": [
+            {"label": "discord.py installed", "present": importlib.util.find_spec("discord") is not None,
+             "required": True, "note": "run.bat installs it"},
+            {"label": "Bot token saved", "present": bool(token), "required": True, "note": ""},
+            {"label": "Channel ID set", "present": bool(dcfg.get("channel_id")), "required": True, "note": ""},
+            {"label": "yt-dlp installed", "present": importlib.util.find_spec("yt_dlp") is not None,
+             "required": False, "note": "only needed to download videos from links"},
+        ],
+    }
 
 
 @app.route("/settings/save", methods=["POST"])
@@ -499,6 +519,8 @@ def settings_save():
     updates = {}  # path -> parsed value, only committed if everything validates
 
     for path, ftype, _tab, _default in config_fields.FIELDS:
+        if path in config_fields.HIDDEN:
+            continue  # not on the page - keep whatever config.yaml has
         if ftype == "bool":
             updates[path] = path in request.form
             continue
@@ -536,6 +558,23 @@ def settings_save():
             errors.append(f"'{updates['posting.timezone']}' is not a recognized timezone "
                            "(e.g. 'America/New_York', 'Europe/London', 'UTC')")
 
+    # a Discord bot token pasted into the Discord tab is checked with Discord, then
+    # saved to .env (never config.yaml)
+    discord_token = (request.form.get("discord_token") or "").strip()
+    token_note = None
+    if discord_token and not errors:
+        import discord_watcher
+        if re.search(r"\s", discord_token):
+            errors.append("That Discord bot token contains spaces - copy just the token itself.")
+        else:
+            ok, detail = discord_watcher.check_bot_token(discord_token)
+            if ok is False:
+                errors.append(detail)
+            elif ok is None:
+                token_note = f"The Discord token was saved but couldn't be checked right now ({detail})."
+            else:
+                token_note = f"Discord token saved - it belongs to the bot \"{detail}\"."
+
     if errors:
         for e in errors:
             flash(e, "error")
@@ -557,7 +596,10 @@ def settings_save():
                 config_fields.set_nested(data, path, value)
             cfgmod.save_config_roundtrip(yaml_rt, data)
             old_schedule = _schedule_settings(CFG)
+            old_discord = {k: (CFG.get("discord") or {}).get(k) for k in ("enabled", "channel_id")}
             CFG = cfgmod.load_config()
+            if discord_token:
+                cfgmod.save_env_var(CFG["discord"].get("bot_token_env") or "DISCORD_BOT_TOKEN", discord_token)
         except Exception as e:  # noqa: BLE001
             flash(f"Failed to save or reload config.yaml: {e}", "error")
             return redirect(url_for("settings"))
@@ -570,9 +612,31 @@ def settings_save():
         except Exception as e:  # noqa: BLE001
             flash(f"Settings saved, but the schedule couldn't be updated ({e}) - restart Clip Forge "
                   "to apply the new interval/post time.", "error")
+    if token_note:
+        flash(token_note, "success")
+    _apply_discord_change(old_discord, token_changed=bool(discord_token))
     flash("Saved and reloaded. Everything applies immediately, including the schedule, "
-          "except paths, server host/port, and Discord settings, which need a restart.", "success")
+          "except paths and server host/port, which need a restart.", "success")
     return redirect(url_for("settings"))
+
+
+def _apply_discord_change(old, token_changed):
+    """Starts the Discord watcher as soon as it's set up, without a restart. A bot
+    that's already connected can't switch token/channel or stop on the fly, so
+    those changes ask for a restart."""
+    import discord_watcher
+    dcfg = CFG.get("discord") or {}
+    changed = token_changed or dcfg.get("channel_id") != old.get("channel_id")
+    if dcfg.get("enabled"):
+        if not discord_watcher.is_running():
+            discord_watcher.start_discord_watcher(CFG)
+        elif changed:
+            flash("The Discord bot is already connected - restart Clip Forge to switch it to the new "
+                  "token/channel.", "error")
+    elif discord_watcher.is_running():
+        flash("Discord import is now off - restart Clip Forge to disconnect the bot.", "error")
+    else:
+        discord_watcher.start_discord_watcher(CFG)  # just records the "off" status
 
 
 @app.route("/media/converted/<path:fname>")

@@ -16,13 +16,15 @@ Setup (one time):
    Copy the generated URL, open it in a browser, and invite the bot to your server.
 5. In Discord itself: User Settings -> Advanced -> enable "Developer Mode".
    Then right-click the channel you want watched -> "Copy Channel ID".
-6. Paste that ID into config.yaml under discord.channel_id, and set
-   discord.enabled: true.
+6. Paste that ID into Settings -> Discord -> Channel ID, and tick Enabled.
 7. If you want links (not just uploaded files) picked up too, run:
      pip install -U yt-dlp
-   and leave discord.watch_links: true (the default).
-8. Restart Clip Forge. The bot connects in the background; watch the dashboard's
-   Recent Activity for "discord: connected as ..." to confirm it's working.
+   and leave "also download videos from links" ticked (the default).
+8. Save. The bot connects in the background; Settings -> Discord shows its
+   status ("Connected as ..."), as does the dashboard's Recent Activity.
+
+Settings -> Discord walks through all of this too, and has a box to paste the
+bot token into instead of editing .env by hand.
 
 The bot only reads the one channel you configure - it does not respond to
 commands or post anything back to Discord.
@@ -37,6 +39,43 @@ from logger import get_logger
 
 _bot_thread = None
 _started = False
+
+# Shown on Settings -> Discord. state: off | error | connecting | connected
+_status = {"state": "off", "detail": "Discord import is switched off."}
+_status_lock = threading.Lock()
+
+
+def _set_status(state, detail):
+    with _status_lock:
+        _status.update(state=state, detail=detail)
+
+
+def status():
+    with _status_lock:
+        return dict(_status)
+
+
+def is_running():
+    return _started
+
+
+def check_bot_token(token):
+    """Asks Discord who the token belongs to, to confirm it works before it's saved.
+    Returns (True, bot name), (False, reason) if Discord rejected it, or
+    (None, reason) if it couldn't be checked right now."""
+    import requests
+    try:
+        resp = requests.get("https://discord.com/api/v10/users/@me",
+                            headers={"Authorization": f"Bot {token}"}, timeout=15)
+    except Exception as e:  # noqa: BLE001
+        return None, str(e)
+    if resp.status_code == 200:
+        return True, resp.json().get("username", "your bot")
+    if resp.status_code == 401:
+        return False, ("Discord says that token isn't valid. On the Bot page, click Reset Token "
+                       "and copy the new one - make sure it's the bot token, not the application ID "
+                       "or client secret.")
+    return None, f"Discord answered with HTTP {resp.status_code}"
 
 URL_RE = re.compile(r"https?://\S+")
 MAX_LINKS_PER_MESSAGE = 5  # avoid a message with dozens of unrelated links triggering dozens of attempts
@@ -112,28 +151,32 @@ def start_discord_watcher(cfg):
         return
     dcfg = cfg.get("discord") or {}
     if not dcfg.get("enabled"):
+        _set_status("off", "Discord import is switched off.")
         return
 
     logger = get_logger(cfg, "clip_forge.discord")
 
     token_env = dcfg.get("bot_token_env", "DISCORD_BOT_TOKEN")
-    token = os.environ.get(token_env)
+    token = (os.environ.get(token_env) or "").strip()
     if not token:
-        logger.error(
-            f"Discord watcher is enabled but {token_env} is not set. Add it to your "
-            ".env file - see the setup notes at the top of discord_watcher.py."
-        )
+        msg = "No bot token saved yet - paste it into Settings -> Discord."
+        logger.error(f"Discord watcher is enabled but {msg}")
+        _set_status("error", msg)
         return
 
     channel_id = dcfg.get("channel_id")
     if not channel_id:
-        logger.error("Discord watcher is enabled but discord.channel_id is not set in config.yaml")
+        msg = "No channel ID set yet - add it in Settings -> Discord."
+        logger.error(f"Discord watcher is enabled but {msg}")
+        _set_status("error", msg)
         return
 
     try:
         import discord
     except ImportError:
-        logger.error("discord.py is not installed. Run: pip install -U discord.py")
+        msg = "discord.py isn't installed. Run: pip install -U discord.py (run.bat does this automatically)."
+        logger.error(msg)
+        _set_status("error", msg)
         return
 
     watch_links = dcfg.get("watch_links", True)
@@ -203,10 +246,19 @@ def start_discord_watcher(cfg):
 
     @client.event
     async def on_ready():
-        logger.info(f"discord: connected as {client.user}, watching channel {channel_id}")
+        try:
+            channel = client.get_channel(channel_id) or await client.fetch_channel(channel_id)
+        except Exception as e:  # noqa: BLE001
+            msg = (f"Connected as {client.user}, but can't see channel {channel_id} ({e.__class__.__name__}). "
+                   "Check the channel ID, and that the bot was invited to that server and can view the channel.")
+            logger.error(f"discord: {msg}")
+            _set_status("error", msg)
+            return
+        where = f"#{channel.name}" + (f" in {channel.guild.name}" if getattr(channel, "guild", None) else "")
+        logger.info(f"discord: connected as {client.user}, watching {where}")
+        _set_status("connected", f"Connected as {client.user}, watching {where}.")
         if dcfg.get("backfill_on_startup", True):
             try:
-                channel = client.get_channel(channel_id) or await client.fetch_channel(channel_id)
                 limit = dcfg.get("max_backfill_messages", 200)
                 saved = 0
                 async for message in channel.history(limit=limit):
@@ -230,11 +282,24 @@ def start_discord_watcher(cfg):
         await _process_message_links(message)
 
     def _run():
+        global _started
         try:
             client.run(token, log_handler=None)
+        except discord.LoginFailure:
+            msg = "Discord rejected the bot token. Reset it on the Bot page and paste the new one into Settings -> Discord."
+            logger.error(f"discord: {msg}")
+            _set_status("error", msg)
+        except discord.PrivilegedIntentsRequired:
+            msg = ("The bot's Message Content Intent isn't switched on. Developer Portal -> your app -> Bot -> "
+                   "Privileged Gateway Intents -> enable MESSAGE CONTENT INTENT -> Save, then save Settings again.")
+            logger.error(f"discord: {msg}")
+            _set_status("error", msg)
         except Exception as e:  # noqa: BLE001
             logger.error(f"discord watcher crashed: {e}")
+            _set_status("error", f"The Discord connection stopped: {e}")
+        _started = False  # so fixing the problem and saving Settings can start it again
 
+    _set_status("connecting", "Connecting to Discord...")
     _bot_thread = threading.Thread(target=_run, daemon=True, name="discord-watcher")
     _bot_thread.start()
     _started = True

@@ -82,8 +82,6 @@
     <div class="settings-section">
       <h3>Model</h3>
       <p class="subtle">To enter or change the API key itself, use the <a href="/setup">Setup page</a>.</p>
-      <label class="field-label">API key environment variable name</label>
-      <input type="text" name="gemini.api_key_env" value="{{ get(raw, 'gemini.api_key_env') }}">
       <label class="field-label">Primary model</label>
       <input type="text" name="gemini.model" value="{{ get(raw, 'gemini.model') }}">
       <label class="field-label">Fallback models, in order (comma separated)</label>
@@ -195,9 +193,22 @@
   <div class="tab-panel" data-tab-panel="discord" style="display:none;">
     <div class="settings-section">
       <h3>Discord Auto-Import</h3>
+      <p class="subtle">Watches one Discord channel and pulls every video posted there &mdash; uploads and links &mdash;
+        straight into the inbox. Follow the guide below to create the bot.</p>
+      <div class="dstatus {{ discord.status.state }}"><span class="forge-dot"></span>{{ discord.status.detail }}</div>
+      <ul class="checklist">
+        {% for c in discord.checks %}
+          <li class="{{ 'ok' if c.present else ('missing' if c.required else 'pending') }}">
+            <span class="tick">{{ '✓' if c.present else ('✗' if c.required else '…') }}</span>{{ c.label }}
+            {% if c.note %}<span class="subtle">&mdash; {{ c.note }}</span>{% endif %}
+          </li>
+        {% endfor %}
+      </ul>
+
       <div class="checkbox-row"><input type="checkbox" name="discord.enabled" {{ 'checked' if get(raw, 'discord.enabled') }}> Enabled</div>
-      <label class="field-label">Bot token environment variable name</label>
-      <input type="text" name="discord.bot_token_env" value="{{ get(raw, 'discord.bot_token_env') }}">
+      <label class="field-label">Bot token {% if discord.token_hint %}(saved, ending <code>{{ discord.token_hint }}</code> &mdash; paste a new one to replace it){% endif %}</label>
+      <input type="password" name="discord_token" autocomplete="off" spellcheck="false"
+             placeholder="{{ 'Leave blank to keep the saved token' if discord.token_hint else 'Paste the bot token from the Developer Portal (step 2 below)' }}">
       <label class="field-label">Channel ID</label>
       <input type="text" name="discord.channel_id" value="{{ get(raw, 'discord.channel_id') }}">
       <label class="field-label">Allowed file extensions (comma separated)</label>
@@ -208,7 +219,34 @@
       <div class="checkbox-row"><input type="checkbox" name="discord.watch_links" {{ 'checked' if get(raw, 'discord.watch_links') }}> Also download videos from links posted in messages (YouTube, Twitter/X, Streamable, Medal.tv, etc. - requires yt-dlp)</div>
       <label class="field-label">Max linked video size to download (MB)</label>
       <input type="text" name="discord.max_link_download_mb" value="{{ get(raw, 'discord.max_link_download_mb') }}">
-      <p class="subtle">Requires a restart after changing. See discord_watcher.py for setup steps.</p>
+      <p class="subtle">The bot connects as soon as it's set up and you save. Switching a bot that's already
+        connected to a new token or channel needs a restart.</p>
+    </div>
+
+    <div class="settings-section setup-guide">
+      <h3>How to set up the Discord bot</h3>
+      <ol>
+        <li>Go to the <a href="https://discord.com/developers/applications" target="_blank" rel="noopener">Discord Developer Portal</a>,
+          click <b>New Application</b> and give it a name (e.g. "Clip Forge").</li>
+        <li>Open <b>Bot</b> in the left menu and click <b>Reset Token</b>. Copy the token &mdash; Discord only shows it once &mdash;
+          and paste it into <b>Bot token</b> above. Treat it like a password: anyone with it can control the bot.</li>
+        <li>On the same <b>Bot</b> page, under <b>Privileged Gateway Intents</b>, switch on <b>Message Content Intent</b>
+          and click <b>Save Changes</b>. Without it the bot can't see attachments or links.</li>
+        <li>Open <b>OAuth2 &rarr; URL Generator</b>. Under <b>Scopes</b> tick <b>bot</b>; under <b>Bot Permissions</b> tick
+          <b>View Channels</b> and <b>Read Message History</b>. Open the generated URL, pick your server and click
+          <b>Authorize</b>. (You need the Manage Server permission on that server.)</li>
+        <li>If the channel is private, give the bot's role access to it in the channel's permissions.</li>
+        <li>In Discord: <b>User Settings &rarr; Advanced &rarr; Developer Mode</b> on. Then right-click the channel to watch,
+          choose <b>Copy Channel ID</b>, and paste it into <b>Channel ID</b> above.</li>
+        <li>Tick <b>Enabled</b> and click <b>Save Settings</b>. The status at the top should change to
+          <b>Connected as &hellip;, watching #your-channel</b> within a few seconds (reload the page to check).</li>
+      </ol>
+      <h4 class="setup-h">Good to know</h4>
+      <ul>
+        <li>The bot only reads the one channel you set. It never posts or replies.</li>
+        <li>With <b>Backfill</b> on, videos posted while Clip Forge was closed are picked up when it starts.</li>
+        <li>Links that aren't videos (websites, images&hellip;) are skipped quietly.</li>
+      </ul>
     </div>
   </div>
 

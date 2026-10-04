@@ -57,10 +57,11 @@ GEMINI_API_KEY=your-key-here
 (Alternatively, set it as a real system environment variable - `setx GEMINI_API_KEY "your-key"`
 on Windows - but a `.env` file avoids PATH/session quirks and is the recommended way.)
 
-**Important:** the key itself goes in `.env`, never in `config.yaml` or the Settings page.
-The `gemini.api_key_env` field should stay as the text `"GEMINI_API_KEY"` — that's the
-*name* of the variable to look up, not the key itself. This applies to every platform
-below too: credentials always go in `.env`, never typed into a settings field.
+**Important:** secrets live in `.env`, never in `config.yaml`. The Setup page (Gemini key)
+and the Discord tab's bot token box write to `.env` for you; for the posting platforms, add
+their values to `.env` by hand as described below. (`config.yaml`'s `gemini.api_key_env` and
+`discord.bot_token_env` hold the *names* of those variables - leave them as they are; they
+aren't shown on the Settings page.)
 
 ## 4. Run it
 
@@ -176,22 +177,21 @@ Each `poster/*.py` file also has these steps in its own docstring if you need to
 Clip Forge can watch a Discord channel and automatically pull in any video someone posts
 there, straight into the inbox — no manual downloading/saving.
 
+**Settings → Discord** walks through this step by step, with a status line and checklist
+showing what's missing. In short:
+
 1. Go to the [Discord Developer Portal](https://discord.com/developers/applications) →
    **New Application**.
-2. **Bot** tab → enable **MESSAGE CONTENT INTENT** under Privileged Gateway Intents.
-3. **Bot** tab → **Reset Token** → add it to `.env`:
-   ```
-   DISCORD_BOT_TOKEN=
-   ```
-4. **OAuth2 → URL Generator** → check scope **bot**, permissions **View Channel** and
+2. **Bot** tab → **Reset Token** → paste the token into **Settings → Discord → Bot token**
+   (it's checked with Discord and saved to `.env` as `DISCORD_BOT_TOKEN`).
+3. **Bot** tab → enable **MESSAGE CONTENT INTENT** under Privileged Gateway Intents.
+4. **OAuth2 → URL Generator** → check scope **bot**, permissions **View Channels** and
    **Read Message History** → open the generated URL and invite the bot to your server.
 5. In Discord: **User Settings → Advanced** → enable **Developer Mode**, then right-click
-   the channel you want watched → **Copy Channel ID**.
-6. In **Settings → Discord** (dashboard) or `config.yaml`, turn it on and paste in the
-   channel ID.
-7. Restart Clip Forge (Discord settings need a full restart, unlike most other settings).
-   Check **Recent Activity** on the dashboard for `discord: connected as ...` to confirm
-   it's working.
+   the channel you want watched → **Copy Channel ID** → paste it into **Channel ID**.
+6. Tick **Enabled** and save. The bot connects straight away; the Discord tab shows
+   `Connected as ..., watching #channel` (or exactly what's wrong). Switching an
+   already-connected bot to a different token or channel needs a restart.
 
 On startup it backfills recent videos from channel history (so nothing posted while Clip
 Forge was offline gets missed), then watches live for new posts. Full setup notes are also

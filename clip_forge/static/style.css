@@ -169,6 +169,14 @@ input[type=text], input[type=password], textarea {
 .pdot.ready { background: var(--green); }
 .pdot.warn { background: var(--amber); }
 .setup-h { font-size: 12px; text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted); margin: 16px 0 6px; }
+.dstatus { display: flex; align-items: center; gap: 8px; font-size: 13px; padding: 8px 12px; margin: 4px 0 10px;
+  border-radius: 6px; border: 1px solid var(--border); background: #11141a; }
+.dstatus.connected { border-color: #2f5a3a; color: #a6e6bd; }
+.dstatus.connected .forge-dot { background: var(--green); }
+.dstatus.error { border-color: #5a3030; color: #f2b8b5; }
+.dstatus.error .forge-dot { background: var(--red); }
+.dstatus.connecting { border-color: var(--amber); }
+.dstatus.connecting .forge-dot { background: var(--amber); }
 .checklist { list-style: none; padding: 0; margin: 0; font-size: 13px; }
 .checklist li { padding: 4px 0; display: flex; gap: 8px; align-items: baseline; flex-wrap: wrap; }
 .checklist .tick { width: 14px; font-weight: 700; }
