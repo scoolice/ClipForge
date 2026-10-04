@@ -10,6 +10,7 @@ import json
 import time
 import re
 
+import config as cfgmod
 import db
 from logger import get_logger
 
@@ -52,17 +53,37 @@ def _client(cfg):
             "https://aistudio.google.com/apikey."
         )
 
-    api_key = os.environ.get(env_var_name)
+    api_key = cfgmod.env_value(env_var_name)
     if not api_key:
         raise RuntimeError(
-            f"Environment variable {env_var_name} is not set. Get a key from Google AI Studio "
-            "(https://aistudio.google.com/apikey) and either add it to a .env file in the "
-            f"project root as {env_var_name}=your-key-here, or set it as a system environment "
-            "variable, then restart Clip Forge."
+            f"No Gemini API key is set ({env_var_name}). Open the dashboard's Setup page "
+            "(/setup) to enter one - it's saved to .env and used straight away, and clips "
+            "that failed analysis are re-analyzed automatically."
         )
     timeout_s = cfg["gemini"].get("request_timeout_seconds") or 180
     return genai.Client(api_key=api_key,
                         http_options=types.HttpOptions(timeout=int(timeout_s * 1000)))
+
+
+def check_api_key(api_key):
+    """Makes one cheap call to confirm a key works before it gets saved.
+    Returns (True, msg) if Google accepted it, (False, msg) if Google rejected it,
+    or (None, msg) if it couldn't be checked (offline, Google having an outage...).
+    """
+    from google import genai
+    from google.genai import errors, types
+    try:
+        client = genai.Client(api_key=api_key, http_options=types.HttpOptions(timeout=20_000))
+        next(iter(client.models.list(config={"page_size": 1})), None)
+        return True, "key accepted by Google"
+    except errors.ClientError as e:
+        # an invalid key comes back as 400 INVALID_ARGUMENT ("API key not valid"),
+        # a disabled/restricted one as 401/403
+        if e.code in (400, 401, 403):
+            return False, getattr(e, "message", None) or str(e)
+        return None, str(e)
+    except Exception as e:  # noqa: BLE001
+        return None, str(e)
 
 
 _MODEL_NAME_RE = re.compile(r"[a-z0-9]+(?:[.\-][a-z0-9]+)*")

@@ -3,13 +3,6 @@
 <h1>Settings</h1>
 <div class="subtle">Comments and formatting in config.yaml are preserved when you save.</div>
 
-{% with messages = get_flashed_messages(with_categories=true) %}
-  {% if messages %}
-    {% for category, message in messages %}
-      <div class="flash-msg {{ 'flash-error' if category == 'error' else 'flash-success' }}">{{ message }}</div>
-    {% endfor %}
-  {% endif %}
-{% endwith %}
 
 <div class="tabs">
   {% for tab_id, tab_label in tabs %}
@@ -88,6 +81,7 @@
   <div class="tab-panel" data-tab-panel="gemini" style="display:none;">
     <div class="settings-section">
       <h3>Model</h3>
+      <p class="subtle">To enter or change the API key itself, use the <a href="/setup">Setup page</a>.</p>
       <label class="field-label">API key environment variable name</label>
       <input type="text" name="gemini.api_key_env" value="{{ get(raw, 'gemini.api_key_env') }}">
       <label class="field-label">Primary model</label>

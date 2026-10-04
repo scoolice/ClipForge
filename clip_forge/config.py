@@ -1,5 +1,6 @@
 """Loads config.yaml and resolves paths relative to the project root."""
 import os
+import re
 import logging
 import warnings
 import yaml
@@ -21,6 +22,46 @@ logging.getLogger("google_genai.models").setLevel(logging.ERROR)
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
 CONFIG_PATH = os.path.join(ROOT, "config.yaml")
+ENV_PATH = os.path.join(ROOT, ".env")
+ENV_EXAMPLE_PATH = os.path.join(ROOT, ".env.example")
+
+# values in .env.example that mean "not filled in yet"
+_ENV_PLACEHOLDERS = {"your-gemini-key-here", "your-key-here"}
+
+
+def env_value(name):
+    """The env var's value, or None if it's unset or still the .env.example placeholder."""
+    value = (os.environ.get(name) or "").strip()
+    return value if value and value not in _ENV_PLACEHOLDERS else None
+
+
+def save_env_var(name, value):
+    """Writes NAME=value into .env (creating it from .env.example if it doesn't
+    exist yet), replacing any existing line for NAME and leaving every other line
+    alone, then sets it in this process too so it takes effect without a restart.
+    """
+    source = ENV_PATH if os.path.exists(ENV_PATH) else ENV_EXAMPLE_PATH
+    lines = []
+    if os.path.exists(source):
+        with open(source, "r", encoding="utf-8") as f:
+            lines = f.read().splitlines()
+
+    assignment = re.compile(rf"^\s*(export\s+)?{re.escape(name)}\s*=")
+    new_line = f"{name}={value}"
+    out, replaced = [], False
+    for line in lines:
+        if assignment.match(line):
+            if not replaced:
+                out.append(new_line)
+                replaced = True
+            continue  # drop any duplicate assignments so there's no ambiguity
+        out.append(line)
+    if not replaced:
+        out.append(new_line)
+
+    with open(ENV_PATH, "w", encoding="utf-8", newline="\n") as f:
+        f.write("\n".join(out) + "\n")
+    os.environ[name] = value
 
 
 def _abs(path):

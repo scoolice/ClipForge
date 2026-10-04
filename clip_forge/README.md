@@ -42,8 +42,15 @@ Key things to set before your first run:
 - `metadata.game_context` — optional fallback; Clip Forge detects the game per clip automatically
 - `posting.*` — leave `dry_run: true` until you've wired up real platform credentials
 
-Set your Gemini key as an environment variable before running. The easiest way is a
-`.env` file: copy `.env.example` to `.env` in the project root and fill in your key.
+**Gemini API key:** the first time you open the dashboard without one, Clip Forge shows a
+**Setup** page. Paste your key from [Google AI Studio](https://aistudio.google.com/apikey)
+and it's checked with Google, saved to `.env` (created from `.env.example` if needed) and
+used immediately, with no restart. Clips that failed analysis for lack of a key are
+re-analyzed automatically. To change the key later, open `/setup` (linked from
+Settings → AI / Gemini).
+
+You can also edit `.env` by hand: copy `.env.example` to `.env` in the project root and
+fill in your key, then restart.
 ```
 GEMINI_API_KEY=your-key-here
 ```

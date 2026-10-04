@@ -19,6 +19,15 @@
   <a href="/settings" class="{{ 'active' if request.path == '/settings' else '' }}">Settings</a>
 </nav>
 <main>
+{% if gemini_key_missing and request.endpoint != 'setup' %}
+  <div class="flash-msg flash-error">No Gemini API key is set, so clips can't be analyzed.
+    <a href="/setup">Set it up now</a></div>
+{% endif %}
+{% with messages = get_flashed_messages(with_categories=true) %}
+  {% for category, message in messages %}
+    <div class="flash-msg {{ 'flash-error' if category == 'error' else 'flash-success' }}">{{ message }}</div>
+  {% endfor %}
+{% endwith %}
 {% block content %}{% endblock %}
 </main>
 </body>

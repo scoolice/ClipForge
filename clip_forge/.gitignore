@@ -5,3 +5,4 @@ data/
 poster/youtube_client_secret.json
 poster/youtube_token.json
 .env
+config.yaml.bak

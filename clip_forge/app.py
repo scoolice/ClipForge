@@ -7,7 +7,7 @@ import threading
 import platform as plat
 
 from flask import (Flask, render_template, jsonify, request, send_from_directory,
-                    redirect, url_for, Response, flash)
+                    redirect, url_for, Response, flash, session)
 
 import config as cfgmod
 import config_fields
@@ -279,6 +279,100 @@ def posted():
     for c in clips:
         c["platforms"] = db.platforms(c)
     return render_template("posted.html", clips=clips, counts=counts_full())
+
+
+def _gemini_key_env():
+    return CFG["gemini"].get("api_key_env") or "GEMINI_API_KEY"
+
+
+def _gemini_key_missing():
+    return cfgmod.env_value(_gemini_key_env()) is None
+
+
+@app.context_processor
+def _inject_setup_state():
+    return {"gemini_key_missing": _gemini_key_missing()}
+
+
+@app.before_request
+def _first_run_setup():
+    """Until a Gemini key is configured, opening any dashboard page lands on the
+    setup page instead - nothing past stage 1 can work without one. 'Skip for now'
+    stops the redirect for this browser session (a banner stays up as a reminder).
+    """
+    if request.method != "GET" or request.path.startswith(("/api/", "/static/", "/media/")):
+        return None
+    if request.endpoint == "setup" or session.get("setup_skipped"):
+        return None
+    if _gemini_key_missing():
+        return redirect(url_for("setup"))
+    return None
+
+
+def _reanalyze_failed_clips():
+    """Re-runs analysis (then caption generation) for every clip whose analysis
+    failed - used after a key is saved, since those failures were almost
+    certainly caused by the missing/bad key. Stage 2 only picks up freshly
+    converted clips, so without this they'd sit flagged until re-analyzed by hand.
+    """
+    import stage2_analyze
+    import stage3_metadata
+    failed = [c["id"] for c in db.list_by_status(CONN, "review", order="created_at ASC")
+              if c.get("error_stage") == "analyze"]
+    if not failed:
+        return
+    LOGGER.info(f"re-analyzing {len(failed)} clip(s) that failed analysis before the key was set")
+    for clip_id in failed:
+        stage2_analyze.reanalyze_clip(CFG, CONN, clip_id)
+    stage3_metadata.run(CFG, CONN)
+
+
+@app.route("/setup", methods=["GET"])
+def setup():
+    current = cfgmod.env_value(_gemini_key_env())
+    return render_template("setup.html", counts=counts_full(), key_env=_gemini_key_env(),
+                            current_hint=f"…{current[-4:]}" if current else None)
+
+
+@app.route("/setup", methods=["POST"])
+def setup_save():
+    import stage2_analyze
+
+    if request.form.get("action") == "skip":
+        session["setup_skipped"] = True
+        return redirect(url_for("dashboard"))
+
+    key = (request.form.get("api_key") or "").strip().strip('"').strip("'")
+    if not key:
+        flash("Paste your Gemini API key first.", "error")
+        return redirect(url_for("setup"))
+    if re.search(r"\s|#", key):
+        flash("That doesn't look like an API key - it contains spaces or a '#'. "
+              "Copy just the key itself from Google AI Studio.", "error")
+        return redirect(url_for("setup"))
+
+    ok, detail = stage2_analyze.check_api_key(key)
+    if ok is False:
+        flash(f"Google rejected that key, so it wasn't saved: {detail}", "error")
+        return redirect(url_for("setup"))
+
+    try:
+        cfgmod.save_env_var(_gemini_key_env(), key)
+    except OSError as e:
+        flash(f"Couldn't write {cfgmod.ENV_PATH}: {e}", "error")
+        return redirect(url_for("setup"))
+    session.pop("setup_skipped", None)
+    LOGGER.info(f"Gemini API key saved to .env via the setup page "
+                f"({'verified with Google' if ok else 'could not verify: ' + detail})")
+
+    _in_background(_reanalyze_failed_clips, label="re-analyze after key setup")
+    if ok:
+        flash("Key verified and saved. Clips that failed analysis are being re-analyzed now - "
+              "watch Recent Activity.", "success")
+    else:
+        flash(f"Key saved, but it couldn't be checked with Google right now ({detail}). "
+              "If analysis keeps failing, come back here and re-enter it.", "error")
+    return redirect(url_for("dashboard"))
 
 
 @app.route("/settings", methods=["GET"])

@@ -128,7 +128,7 @@ h1 { font-size: 26px; margin: 0 0 4px; }
 .desc { color: var(--muted); font-size: 13px; margin: 8px 0 12px; line-height: 1.4; }
 
 label.field-label { display: block; font-size: 11px; letter-spacing: 0.06em; color: var(--muted); margin: 10px 0 4px; text-transform: uppercase; }
-input[type=text], textarea {
+input[type=text], input[type=password], textarea {
   width: 100%; background: #11141a; border: 1px solid var(--border); border-radius: 6px;
   color: var(--text); padding: 8px 10px; font-size: 13px; font-family: inherit; resize: vertical;
 }
@@ -161,6 +161,9 @@ select {
 .flash-msg { border-radius: 6px; padding: 12px 16px; margin: 16px 0; font-size: 14px; line-height: 1.5; }
 .flash-error { background: #3a2020; color: #f2b8b5; border: 1px solid #5a3030; }
 .flash-success { background: #1e3a26; color: #a6e6bd; border: 1px solid #2f5a3a; }
+.flash-msg a { color: inherit; font-weight: 600; }
+.setup-steps { margin: 0 0 6px; padding-left: 20px; font-size: 14px; line-height: 1.8; }
+.setup-steps a, .settings-section p a { color: var(--blue); }
 
 .status-dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: var(--green); margin-right: 8px; }
 .footer-status { text-align: center; color: var(--muted); font-size: 13px; margin-top: 20px; }

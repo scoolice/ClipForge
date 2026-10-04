@@ -1,0 +1,31 @@
+{% extends "base.html" %}
+{% block content %}
+<h1>Setup</h1>
+<div class="subtle">Clip Forge uses Google Gemini to score clips, spot copyrighted music and risky voice chat, and write titles and tags.</div>
+
+<form method="post" action="/setup" class="settings-section" style="margin-top:20px;" autocomplete="off">
+  <h3>Gemini API key</h3>
+  {% if current_hint %}
+    <p class="subtle">A key is already set (ending <code>{{ current_hint }}</code>). Paste a new one below to replace it.</p>
+  {% endif %}
+  <ol class="setup-steps">
+    <li>Open <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener">Google AI Studio &rarr; API keys</a> and sign in.</li>
+    <li>Click <b>Create API key</b> (or copy an existing one).</li>
+    <li>Paste it here and click <b>Save key</b>.</li>
+  </ol>
+
+  <label class="field-label" for="api_key">API key</label>
+  <input type="password" id="api_key" name="api_key" spellcheck="false" autofocus
+         placeholder="AIza...">
+  <p class="subtle">The key is checked with Google, then saved to the <code>.env</code> file in the Clip Forge folder
+    as <code>{{ key_env }}</code>. It's never written to <code>config.yaml</code> and <code>.env</code> is never committed to git.
+    Treat it like a password &mdash; if it's ever shared or shows up somewhere public, delete it in AI Studio and make a new one.</p>
+
+  <div class="actions" style="margin-top:14px;">
+    <button class="btn primary" type="submit" name="action" value="save">Save key</button>
+    {% if not current_hint %}
+      <button class="btn" type="submit" name="action" value="skip" formnovalidate>Skip for now</button>
+    {% endif %}
+  </div>
+</form>
+{% endblock %}
