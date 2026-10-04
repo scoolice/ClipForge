@@ -53,7 +53,6 @@ metadata:
 posting:
   enabled: true
   dry_run: true                   # IMPORTANT: keep true until real API credentials are configured & tested
-  posts_per_day: 1
   daily_time: "19:00"             # 24h local time
   timezone: "America/New_York"
   accounts:

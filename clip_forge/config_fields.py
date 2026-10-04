@@ -42,7 +42,6 @@ FIELDS = [
 
     ("posting.enabled", "bool", "posting", True),
     ("posting.dry_run", "bool", "posting", True),
-    ("posting.posts_per_day", "int", "posting", 1),
     ("posting.daily_time", "str", "posting", "19:00"),
     ("posting.timezone", "str", "posting", "America/New_York"),
     ("posting.accounts.youtube.enabled", "bool", "posting", False),

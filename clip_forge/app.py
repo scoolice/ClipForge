@@ -1,4 +1,5 @@
 import os
+import re
 import sys
 import json
 import queue as queue_mod
@@ -22,6 +23,7 @@ LOGGER = get_logger(CFG, "clip_forge.app")
 
 _run_lock = threading.Lock()
 _config_write_lock = threading.Lock()
+SCHEDULER = None  # BackgroundScheduler, started in __main__
 
 
 def _exclusive(fn, *, wait=True, label="job"):
@@ -41,6 +43,32 @@ def _exclusive(fn, *, wait=True, label="job"):
 
 def _in_background(fn, **kwargs):
     threading.Thread(target=_exclusive, args=(fn,), kwargs=kwargs, daemon=True).start()
+
+
+def _schedule_settings(cfg):
+    return (cfg["pipeline"]["run_interval_minutes"], cfg["posting"]["daily_time"],
+            cfg["posting"]["timezone"])
+
+
+def _schedule_jobs():
+    """(Re)creates the scheduled jobs from the current CFG. Runs at startup and
+    again whenever a Settings save changes the interval, post time or timezone,
+    so those take effect without a restart.
+    """
+    from apscheduler.triggers.cron import CronTrigger
+    from apscheduler.triggers.interval import IntervalTrigger
+
+    interval, daily_time, tz = _schedule_settings(CFG)
+    hh, mm = daily_time.split(":")
+    # the scheduled pipeline run is skipped if a manual one is already going (it's
+    # doing the same work), but the daily post waits its turn so it never gets lost
+    SCHEDULER.add_job(lambda: _exclusive(lambda: pipeline.run_all(CFG, CONN), wait=False,
+                                         label="scheduled pipeline run"),
+                      IntervalTrigger(minutes=interval), id="pipeline_run", replace_existing=True)
+    SCHEDULER.add_job(lambda: _exclusive(lambda: pipeline.run_post(CFG, CONN), label="daily post"),
+                      CronTrigger(hour=int(hh), minute=int(mm), timezone=tz), id="daily_post",
+                      replace_existing=True, misfire_grace_time=3600)
+    LOGGER.info(f"schedule: pipeline every {interval} min, daily post at {daily_time} {tz}")
 
 
 def counts_full():
@@ -172,7 +200,8 @@ def review():
     clips = db.list_by_status(CONN, "review")
     for c in clips:
         c["flags"] = db.flags(c)
-    return render_template("review.html", clips=clips, counts=counts_full())
+    return render_template("review.html", clips=clips, counts=counts_full(),
+                            title_max=CFG["metadata"]["title_max_chars"])
 
 
 @app.route("/review/<clip_id>/save", methods=["POST"])
@@ -300,6 +329,10 @@ def settings_save():
             errors.append("Overlay position must be one of the four corners")
         if not (1 <= updates["pipeline.port"] <= 65535):
             errors.append("Server port must be between 1 and 65535")
+        if updates["pipeline.run_interval_minutes"] < 1:
+            errors.append("Auto-run interval must be at least 1 minute")
+        if not re.fullmatch(r"([01]?\d|2[0-3]):[0-5]\d", updates["posting.daily_time"]):
+            errors.append(f"Daily post time {updates['posting.daily_time']!r} must be 24h HH:MM, e.g. '19:00'")
         try:
             from zoneinfo import ZoneInfo
             ZoneInfo(updates["posting.timezone"])
@@ -327,14 +360,22 @@ def settings_save():
             for path, value in updates.items():
                 config_fields.set_nested(data, path, value)
             cfgmod.save_config_roundtrip(yaml_rt, data)
+            old_schedule = _schedule_settings(CFG)
             CFG = cfgmod.load_config()
         except Exception as e:  # noqa: BLE001
             flash(f"Failed to save or reload config.yaml: {e}", "error")
             return redirect(url_for("settings"))
 
     LOGGER.info("config.yaml updated via the dashboard Settings page")
-    flash("Saved and reloaded. Most settings apply immediately - paths, server host/port, "
-          "and Discord settings need a restart to take effect.", "success")
+    # only reschedule on an actual change - rescheduling restarts the interval countdown
+    if SCHEDULER is not None and _schedule_settings(CFG) != old_schedule:
+        try:
+            _schedule_jobs()
+        except Exception as e:  # noqa: BLE001
+            flash(f"Settings saved, but the schedule couldn't be updated ({e}) - restart Clip Forge "
+                  "to apply the new interval/post time.", "error")
+    flash("Saved and reloaded. Everything applies immediately, including the schedule, "
+          "except paths, server host/port, and Discord settings, which need a restart.", "success")
     return redirect(url_for("settings"))
 
 
@@ -352,17 +393,9 @@ if __name__ == "__main__":
     from apscheduler.schedulers.background import BackgroundScheduler
     from discord_watcher import start_discord_watcher
 
-    scheduler = BackgroundScheduler(timezone=CFG["posting"].get("timezone", "UTC"))
-    # the scheduled pipeline run is skipped if a manual one is already going (it's
-    # doing the same work), but the daily post waits its turn so it never gets lost
-    scheduler.add_job(lambda: _exclusive(lambda: pipeline.run_all(CFG, CONN), wait=False,
-                                         label="scheduled pipeline run"),
-                       "interval", minutes=CFG["pipeline"]["run_interval_minutes"], id="pipeline_run")
-    hh, mm = CFG["posting"]["daily_time"].split(":")
-    scheduler.add_job(lambda: _exclusive(lambda: pipeline.run_post(CFG, CONN), label="daily post"),
-                       "cron", hour=int(hh), minute=int(mm), id="daily_post",
-                       misfire_grace_time=3600)
-    scheduler.start()
+    SCHEDULER = BackgroundScheduler(timezone=CFG["posting"].get("timezone", "UTC"))
+    _schedule_jobs()
+    SCHEDULER.start()
 
     start_discord_watcher(CFG)
 

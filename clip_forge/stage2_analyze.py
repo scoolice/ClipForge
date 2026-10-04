@@ -39,6 +39,7 @@ def _looks_like_a_raw_key_not_a_var_name(s):
 
 def _client(cfg):
     from google import genai
+    from google.genai import types
     env_var_name = cfg["gemini"]["api_key_env"]
 
     if _looks_like_a_raw_key_not_a_var_name(env_var_name):
@@ -59,7 +60,9 @@ def _client(cfg):
             f"project root as {env_var_name}=your-key-here, or set it as a system environment "
             "variable, then restart Clip Forge."
         )
-    return genai.Client(api_key=api_key)
+    timeout_s = cfg["gemini"].get("request_timeout_seconds") or 180
+    return genai.Client(api_key=api_key,
+                        http_options=types.HttpOptions(timeout=int(timeout_s * 1000)))
 
 
 _MODEL_NAME_RE = re.compile(r"[a-z0-9]+(?:[.\-][a-z0-9]+)*")
@@ -165,8 +168,14 @@ def analyze_clip(cfg, client, video_path, logger=None):
         lambda: client.files.upload(file=video_path),
         max_retries=max_retries, backoff_seconds=backoff, logger=logger, context="file upload",
     )
-    # wait for the file to finish processing on Google's side
+    # wait for the file to finish processing on Google's side, but not forever -
+    # a file stuck in PROCESSING would otherwise hang the whole pipeline run
+    timeout_s = gcfg.get("request_timeout_seconds") or 180
+    deadline = time.monotonic() + timeout_s
     while uploaded.state.name == "PROCESSING":
+        if time.monotonic() > deadline:
+            raise RuntimeError(f"Gemini was still processing the uploaded video after {timeout_s}s "
+                               "(gemini.request_timeout_seconds) - try Re-analyze later")
         time.sleep(2)
         uploaded = client.files.get(name=uploaded.name)
     if uploaded.state.name == "FAILED":

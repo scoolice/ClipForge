@@ -142,8 +142,6 @@
       <div class="checkbox-row"><input type="checkbox" name="posting.enabled" {{ 'checked' if get(raw, 'posting.enabled') }}> Posting enabled</div>
       <div class="checkbox-row"><input type="checkbox" name="posting.dry_run" {{ 'checked' if get(raw, 'posting.dry_run') }}> Dry run (log only, don't actually post)</div>
       <div class="field-row">
-        <div><label class="field-label">Posts per day</label>
-          <input type="text" name="posting.posts_per_day" value="{{ get(raw, 'posting.posts_per_day') }}"></div>
         <div><label class="field-label">Daily post time (24h)</label>
           <input type="text" name="posting.daily_time" value="{{ get(raw, 'posting.daily_time') }}"></div>
         <div><label class="field-label">Timezone</label>
@@ -210,7 +208,7 @@
         <div><label class="field-label">Auto-run interval (minutes)</label>
           <input type="text" name="pipeline.run_interval_minutes" value="{{ get(raw, 'pipeline.run_interval_minutes') }}"></div>
       </div>
-      <p class="subtle">Host/port require a restart.</p>
+      <p class="subtle">Host/port require a restart. The auto-run interval applies as soon as you save.</p>
     </div>
   </div>
 

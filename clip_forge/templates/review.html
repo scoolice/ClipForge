@@ -34,6 +34,8 @@
       {% if c.description or not c.error_message %}
         <div class="clip-meta">
           {% if c.flags.music or c.flags.voice or c.flags.dark_footage %}
+            {% if c.flags.music %}<span class="flag-pill">Music</span>{% endif %}
+            {% if c.flags.voice %}<span class="flag-pill">Risky voice</span>{% endif %}
             {% if c.flags.dark_footage %}<span class="flag-pill">Dark footage</span>{% endif %}
           {% else %}
             <span class="flag-pill none">no flags</span>
@@ -43,8 +45,8 @@
       {% endif %}
 
       <form method="post" action="/review/{{ c.id }}/save" onsubmit="return false;">
-        <label class="field-label">Title <span class="char-count"><span class="tlen">{{ (c.title or '')|length }}</span>/{{ cfg_title_max if cfg_title_max else 70 }}</span></label>
-        <input type="text" name="title" value="{{ c.title or '' }}" maxlength="70" oninput="this.closest('.clip-body').querySelector('.tlen').textContent=this.value.length">
+        <label class="field-label">Title <span class="char-count"><span class="tlen">{{ (c.title or '')|length }}</span>/{{ title_max }}</span></label>
+        <input type="text" name="title" value="{{ c.title or '' }}" maxlength="{{ title_max }}" oninput="this.closest('.clip-body').querySelector('.tlen').textContent=this.value.length">
 
         <label class="field-label">Caption</label>
         <textarea name="caption" rows="2">{{ c.caption or '' }}</textarea>

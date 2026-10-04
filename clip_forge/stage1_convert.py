@@ -3,6 +3,7 @@
 """
 import os
 import json
+import time
 import subprocess
 import shutil
 
@@ -28,6 +29,42 @@ def ffprobe_duration(path):
     )
     data = json.loads(out.stdout)
     return float(data["format"]["duration"])
+
+
+SETTLE_SECONDS = 2
+
+
+def _file_signature(path):
+    try:
+        st = os.stat(path)
+        return st.st_size, st.st_mtime_ns
+    except OSError:
+        return None
+
+
+def _open_for_writing_elsewhere(path):
+    # Windows: a program still writing a file (e.g. an Explorer copy) normally holds
+    # it without write-sharing, so opening it for writing here fails. On other
+    # systems this always succeeds and the size/mtime check does the work.
+    try:
+        with open(path, "r+b"):
+            return False
+    except PermissionError:
+        return os.access(path, os.W_OK)  # a read-only file isn't "busy", just read-only
+    except OSError:
+        return True
+
+
+def files_still_being_written(paths):
+    """Returns the subset of paths that look like they're still being copied or
+    downloaded into the inbox: size/mtime changed over a short wait, or another
+    program still has the file open for writing. Converting a half-copied file
+    either fails or, worse, silently produces a truncated clip.
+    """
+    before = {p: _file_signature(p) for p in paths}
+    time.sleep(SETTLE_SECONDS)
+    return {p for p in paths
+            if _file_signature(p) != before[p] or _open_for_writing_elsewhere(p)}
 
 
 def build_filter_chain(cfg):
@@ -132,6 +169,14 @@ def run(cfg, conn):
             to_process.append((fname, db.new_id(), False))
         elif existing.get("error_stage") == "convert" and existing["status"] == "review":
             to_process.append((fname, existing["id"], True))
+
+    new_paths = [os.path.join(inbox, f) for f, _, is_retry in to_process if not is_retry]
+    if new_paths:
+        busy = files_still_being_written(new_paths)
+        for p in busy:
+            logger.info(f"{os.path.basename(p)}: still being copied into the inbox - "
+                        "will pick it up on the next run")
+        to_process = [t for t in to_process if os.path.join(inbox, t[0]) not in busy]
 
     if not to_process:
         return 0
