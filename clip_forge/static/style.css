@@ -177,6 +177,17 @@ input[type=text], input[type=password], textarea {
 .dstatus.error .forge-dot { background: var(--red); }
 .dstatus.connecting { border-color: var(--amber); }
 .dstatus.connecting .forge-dot { background: var(--amber); }
+.cred-row { margin: 2px 0 6px; }
+.cred-row .tick { display: inline-block; width: 14px; font-weight: 700; }
+.cred-row.ok .tick, .cred-choice .tick.ok { color: var(--green); }
+.cred-row.missing .tick { color: var(--red); }
+.cred-row.pending .tick { color: var(--muted); }
+.cred-row input[type=file] { font-size: 13px; color: var(--muted); }
+.cred-choice { border: 1px solid var(--border); border-radius: 6px; padding: 8px 12px; margin: 6px 0; }
+.cred-choice summary { cursor: pointer; font-size: 14px; }
+.cred-choice[open] summary { margin-bottom: 6px; }
+.connect-steps { padding-left: 20px; font-size: 14px; line-height: 1.8; }
+.connect-steps a { color: var(--blue); }
 .checklist { list-style: none; padding: 0; margin: 0; font-size: 13px; }
 .checklist li { padding: 4px 0; display: flex; gap: 8px; align-items: baseline; flex-wrap: wrap; }
 .checklist .tick { width: 14px; font-weight: 700; }

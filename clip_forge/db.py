@@ -37,6 +37,7 @@ CREATE TABLE IF NOT EXISTS clips (
     reject_reason TEXT,
     error_message TEXT,
     error_stage TEXT,
+    content_hash TEXT,
     created_at TEXT,
     updated_at TEXT,
     posted_at TEXT,
@@ -44,6 +45,8 @@ CREATE TABLE IF NOT EXISTS clips (
 );
 CREATE INDEX IF NOT EXISTS idx_clips_status ON clips(status);
 """
+# runs after _migrate(), once the content_hash column is guaranteed to exist
+INDEXES = "CREATE INDEX IF NOT EXISTS idx_clips_hash ON clips(content_hash);"
 
 
 def connect(cfg):
@@ -52,6 +55,7 @@ def connect(cfg):
     with _lock:
         conn.executescript(SCHEMA)
         _migrate(conn)
+        conn.executescript(INDEXES)
         conn.commit()
     return conn
 
@@ -66,6 +70,18 @@ def _migrate(conn):
         conn.execute("ALTER TABLE clips ADD COLUMN game TEXT")
     if "error_stage" not in existing_cols:
         conn.execute("ALTER TABLE clips ADD COLUMN error_stage TEXT")
+    if "content_hash" not in existing_cols:
+        conn.execute("ALTER TABLE clips ADD COLUMN content_hash TEXT")
+    # versions before 1.1 marked dry-run "posts" as posted even though nothing was
+    # uploaded - hand those clips back to Review (they're fully processed)
+    for row in conn.execute("SELECT id, platforms_json FROM clips WHERE status = 'posted'").fetchall():
+        try:
+            results = json.loads(row[1] or "{}")
+        except (json.JSONDecodeError, TypeError):
+            continue
+        if results and all((r or {}).get("info") == "dry_run" for r in results.values()):
+            conn.execute("UPDATE clips SET status = 'review', posted_at = NULL, platforms_json = '{}' "
+                         "WHERE id = ?", (row[0],))
     # older versions parked failures in a hidden 'error' status - make them visible
     # again. A clip with posted_at set got that far, so it failed posting.
     conn.execute(
@@ -106,6 +122,14 @@ def update_clip(conn, clip_id, **fields):
 def get_clip(conn, clip_id):
     with _lock:
         row = conn.execute("SELECT * FROM clips WHERE id = ?", (clip_id,)).fetchone()
+    return dict(row) if row else None
+
+
+def get_by_hash(conn, content_hash):
+    """The earliest clip made from an identical file, if any."""
+    with _lock:
+        row = conn.execute("SELECT * FROM clips WHERE content_hash = ? ORDER BY created_at ASC LIMIT 1",
+                           (content_hash,)).fetchone()
     return dict(row) if row else None
 
 

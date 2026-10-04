@@ -485,10 +485,15 @@ def settings():
         raw = {}
         flash(f"Could not read config.yaml from disk: {e}", "error")
     cfgmod.reload_env()  # so credentials just added to .env show as found
+    from poster import tiktok
+    tiktok_auth_url = None
+    if tiktok.can_connect():
+        session.setdefault("tiktok_state", tiktok.new_state())
+        tiktok_auth_url = tiktok.authorize_url(session["tiktok_state"])
     return render_template("settings.html", raw=raw, counts=counts_full(),
                             fields=config_fields.FIELDS, tabs=config_fields.TABS,
                             get=config_fields.get_nested, platforms=poster.setup_status(CFG),
-                            discord=_discord_setup())
+                            discord=_discord_setup(), tiktok_auth_url=tiktok_auth_url)
 
 
 def _discord_setup():
@@ -575,6 +580,13 @@ def settings_save():
             else:
                 token_note = f"Discord token saved - it belongs to the bot \"{detail}\"."
 
+    # platform credentials typed into Settings -> Posting -> <platform> (saved to .env)
+    cred_updates, cred_errors = _platform_credential_updates()
+    errors += cred_errors
+    youtube_file, yt_error = _uploaded_youtube_client_file()
+    if yt_error:
+        errors.append(yt_error)
+
     if errors:
         for e in errors:
             flash(e, "error")
@@ -600,6 +612,10 @@ def settings_save():
             CFG = cfgmod.load_config()
             if discord_token:
                 cfgmod.save_env_var(CFG["discord"].get("bot_token_env") or "DISCORD_BOT_TOKEN", discord_token)
+            for var, value in cred_updates.items():
+                cfgmod.save_env_var(var, value)
+            if youtube_file is not None:
+                _save_youtube_client_file(youtube_file)
         except Exception as e:  # noqa: BLE001
             flash(f"Failed to save or reload config.yaml: {e}", "error")
             return redirect(url_for("settings"))
@@ -618,6 +634,102 @@ def settings_save():
     flash("Saved and reloaded. Everything applies immediately, including the schedule, "
           "except paths and server host/port, which need a restart.", "success")
     return redirect(url_for("settings"))
+
+
+def _platform_credential_updates():
+    """Credential boxes from the platform pages -> ({env var: value}, [errors]).
+    A blank secret box means "keep what's saved"; plain values (IDs, addresses)
+    are saved whenever they change, including being cleared."""
+    import poster
+    allowed = poster.credential_vars()
+    updates, errors = {}, []
+    for key in request.form:
+        if not key.startswith("cred__"):
+            continue
+        var = key[len("cred__"):]
+        if var not in allowed:
+            continue  # only the platform pages' own values can be written
+        # a value can appear on two pages (Meta's Page token): use the first one filled in
+        value = next((v.strip() for v in request.form.getlist(key) if v.strip()), "")
+        secret = allowed[var]
+        current = (os.environ.get(var) or "").strip()
+        if secret and not value:
+            continue
+        if value == current:
+            continue
+        if re.search(r"\s", value):
+            errors.append(f"{var.replace('_', ' ').title()}: that value contains spaces - paste just the value itself.")
+            continue
+        updates[var] = value
+    return updates, errors
+
+
+def _uploaded_youtube_client_file():
+    """The YouTube OAuth client JSON from the file picker -> (bytes or None, error or None)."""
+    f = request.files.get("youtube_client_secret")
+    if not f or not f.filename:
+        return None, None
+    data = f.read()
+    try:
+        parsed = json.loads(data)
+    except ValueError:
+        return None, "That YouTube file isn't the JSON file downloaded from Google Cloud."
+    if "web" in parsed and "installed" not in parsed:
+        return None, ("That YouTube client file is for a 'Web application'. Create an OAuth client of type "
+                      "'Desktop app' instead and upload that file.")
+    if "installed" not in parsed:
+        return None, "That doesn't look like a Google OAuth client file (no 'installed' section)."
+    return data, None
+
+
+def _save_youtube_client_file(data):
+    from poster import youtube
+    with open(youtube.CLIENT_SECRET_FILE, "wb") as out:
+        out.write(data)
+    # a sign-in made with a different client won't work with this one
+    if os.path.exists(youtube.TOKEN_FILE):
+        os.remove(youtube.TOKEN_FILE)
+    LOGGER.info("YouTube OAuth client file uploaded via Settings")
+
+
+@app.route("/settings/youtube/connect", methods=["POST"])
+def settings_youtube_connect():
+    from poster import youtube
+
+    def _connect():
+        try:
+            youtube.connect()
+            LOGGER.info("YouTube channel connected")
+        except Exception as e:  # noqa: BLE001
+            LOGGER.error(f"YouTube connect failed - {e}")
+    threading.Thread(target=_connect, daemon=True, name="youtube-connect").start()
+    flash("A Google sign-in window is opening on this PC. Sign in to your channel and allow access, "
+          "then reload this page - it should say Channel connected.", "success")
+    return redirect(url_for("settings") + "#posting/youtube")
+
+
+@app.route("/settings/youtube/disconnect", methods=["POST"])
+def settings_youtube_disconnect():
+    from poster import youtube
+    if os.path.exists(youtube.TOKEN_FILE):
+        os.remove(youtube.TOKEN_FILE)
+    LOGGER.info("YouTube channel disconnected via Settings")
+    flash("YouTube disconnected. Connect again before the next post.", "success")
+    return redirect(url_for("settings") + "#posting/youtube")
+
+
+@app.route("/settings/tiktok/connect", methods=["POST"])
+def settings_tiktok_connect():
+    from poster import tiktok
+    try:
+        tiktok.finish_connect(request.form.get("tiktok_redirect_result"), session.get("tiktok_state"))
+    except Exception as e:  # noqa: BLE001
+        flash(f"Couldn't connect TikTok: {e}", "error")
+    else:
+        session.pop("tiktok_state", None)
+        LOGGER.info("TikTok connected via Settings")
+        flash("TikTok connected - Clip Forge will renew the sign-in automatically before each post.", "success")
+    return redirect(url_for("settings") + "#posting/tiktok")
 
 
 def _apply_discord_change(old, token_changed):

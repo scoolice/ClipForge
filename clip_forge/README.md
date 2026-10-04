@@ -84,8 +84,9 @@ Approved clips post automatically once a day at `posting.daily_time`, or click
 
 Each platform has real API requirements — these aren't optional config, they're how the
 platforms work. Each platform has its own page under **Settings → Posting** with these
-same steps, a live checklist of which credentials Clip Forge can find, and the switch to
-turn it on. Keep `posting.dry_run` on until you've smoke-tested a real post: in dry run,
+same steps, boxes to paste each credential into (saved to `.env` for you - secrets are never
+shown again), and the switch to turn it on. The steps below describe the `.env` names if
+you'd rather edit the file by hand. Keep `posting.dry_run` on until you've smoke-tested a real post: in dry run,
 posting only logs what would be posted, uploads nothing, and sends the clip back to Review.
 
 ### YouTube
@@ -138,11 +139,14 @@ No environment variables needed for YouTube — the two JSON files above handle 
    ```
 4. Turn on Instagram in **Settings → Posting → Instagram**.
 
-**Important limitation:** Instagram's API requires the video to be reachable at a public
-URL at the moment it publishes. Since Clip Forge runs locally, `META_PUBLIC_VIDEO_URL_BASE`
-needs to point at somewhere your converted clips are actually publicly reachable (e.g. an
-S3/Cloudflare R2 bucket you sync clips to) — a bare local server won't work for this one
-platform specifically.
+**Video hosting:** Instagram's API downloads the video from a URL rather than accepting an
+upload. Clip Forge uploads each clip to a storage bucket you provide (Cloudflare R2's free
+tier, Amazon S3, or any S3-compatible service), gives Instagram a private link that expires
+after an hour, and deletes the file afterwards - the bucket stays private. Set
+`IG_STORAGE_BUCKET`, `IG_STORAGE_ACCESS_KEY_ID`, `IG_STORAGE_SECRET_ACCESS_KEY`, plus
+`IG_STORAGE_ENDPOINT` (R2 and other non-Amazon providers) or `IG_STORAGE_REGION` (Amazon S3).
+If you already sync converted clips to a public web folder, `META_PUBLIC_VIDEO_URL_BASE`
+works instead.
 
 ### TikTok
 
@@ -154,21 +158,24 @@ platform specifically.
    ```
 3. Turn on TikTok in **Settings → Posting → TikTok**.
 
-**Important limitation:** until TikTok audits and approves your app for direct public
-posting, uploads land as a **private draft** in the creator's TikTok inbox rather than
-posting publicly. This is a TikTok platform restriction, not something Clip Forge can
-bypass — whoever owns the TikTok account still has to open the app and tap "Post" on
-their phone for each draft while your app is unaudited.
+**Sign-in renewal:** TikTok access tokens expire after 24 hours. Enter your app's client key,
+client secret and redirect URI in **Settings → Posting → TikTok** and click **Connect TikTok**;
+Clip Forge then stores a refresh token (valid for a year) and renews the sign-in before every
+post.
+
+**Important limitation:** until TikTok audits and approves your app for public posting,
+videos are posted as **private** (visible only to the account owner). This is a TikTok
+platform restriction, not something Clip Forge can bypass.
 
 ### Quick reference
 
 | Platform | Credentials location | Notes |
 |---|---|---|
-| YouTube | `poster/youtube_client_secret.json` + `poster/youtube_token.json` | One-time browser login |
-| Twitter/X | `.env` | Needs paid/Elevated API tier |
+| YouTube | `poster/youtube_client_secret.json` + `poster/youtube_token.json` | Upload + Connect in Settings; uploads private until Google audit |
+| Twitter/X | `.env` | Needs paid API plan for video |
 | Facebook | `.env` | Long-lived Page token |
-| Instagram | `.env` | Needs a public URL for the video file |
-| TikTok | `.env` | Posts as draft until app is audited |
+| Instagram | `.env` | Needs a storage bucket (or public folder) for video hosting |
+| TikTok | `.env` | Auto-renewing sign-in; posts private until app is audited |
 
 Each `poster/*.py` file also has these steps in its own docstring if you need to double-check anything.
 

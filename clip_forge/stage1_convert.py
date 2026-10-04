@@ -4,6 +4,7 @@
 import os
 import json
 import time
+import hashlib
 import subprocess
 import shutil
 
@@ -33,6 +34,35 @@ def ffprobe_duration(path):
 
 
 SETTLE_SECONDS = 2
+FINGERPRINT_CHUNK = 4 * 1024 * 1024
+
+
+def file_fingerprint(path):
+    """Identifies identical files without reading all of a multi-GB recording:
+    the exact size plus samples from the start, middle and end. Copies of the same
+    file ("clip.mp4" / "clip (1).mp4", the same video posted twice in Discord)
+    always match; different recordings practically never do.
+    """
+    size = os.path.getsize(path)
+    h = hashlib.sha256(str(size).encode())
+    with open(path, "rb") as f:
+        for offset in (0, max(0, size // 2 - FINGERPRINT_CHUNK // 2), max(0, size - FINGERPRINT_CHUNK)):
+            f.seek(offset)
+            h.update(f.read(FINGERPRINT_CHUNK))
+    return h.hexdigest()
+
+
+def _backfill_fingerprints(conn, logger):
+    """Fingerprints clips ingested before duplicate detection existed, so new files
+    are checked against them too."""
+    with db._lock:
+        rows = conn.execute("SELECT id, inbox_path FROM clips WHERE content_hash IS NULL").fetchall()
+    for clip_id, path in rows:
+        if path and os.path.exists(path):
+            try:
+                db.update_clip(conn, clip_id, content_hash=file_fingerprint(path))
+            except OSError as e:
+                logger.warning(f"{clip_id}: couldn't fingerprint {path} - {e}")
 
 
 def _file_signature(path):
@@ -159,6 +189,7 @@ def run(cfg, conn):
     min_d = cfg["video"]["min_duration_seconds"]
 
     files = [f for f in os.listdir(inbox) if f.lower().endswith(exts)]
+    _backfill_fingerprints(conn, logger)
 
     # (filename, clip_id, is_retry) - process brand-new files, and retry any
     # file whose conversion previously failed, e.g. because ffmpeg wasn't on
@@ -193,8 +224,24 @@ def run(cfg, conn):
             db.update_clip(conn, clip_id, status="converting")
             logger.info(f"retrying {fname} (clip id '{clip_id}')")
         else:
-            db.insert_clip(conn, id=clip_id, original_filename=fname,
-                            inbox_path=src_path, status="converting")
+            try:
+                fingerprint = file_fingerprint(src_path)
+            except OSError as e:
+                logger.warning(f"{fname}: couldn't fingerprint it for duplicate checking - {e}")
+                fingerprint = None
+            original = db.get_by_hash(conn, fingerprint) if fingerprint else None
+            if original:
+                # identical to a file we already have - don't convert, analyze and
+                # risk posting the same video twice. Rejected (not dropped) so it
+                # can be restored if it's wanted anyway.
+                reason = (f"duplicate of '{original['original_filename']}' (identical file, "
+                          f"currently {original['status']})")
+                db.insert_clip(conn, id=clip_id, original_filename=fname, inbox_path=src_path,
+                               status="rejected", reject_reason=reason, content_hash=fingerprint)
+                logger.warning(f"{fname}: REJECTED - {reason}")
+                continue
+            db.insert_clip(conn, id=clip_id, original_filename=fname, inbox_path=src_path,
+                           status="converting", content_hash=fingerprint)
             logger.info(f"ingested {fname} as clip id '{clip_id}'")
         try:
             duration = ffprobe_duration(src_path)

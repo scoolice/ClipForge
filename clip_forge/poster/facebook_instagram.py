@@ -1,22 +1,19 @@
 """Facebook Page + Instagram Reels poster (Meta Graph API).
 
-Setup (one time):
-1. Create a Meta app at developers.facebook.com, add the "Facebook Login" and
-   "Instagram Graph API" products.
-2. Get a long-lived Page access token for the Facebook Page you post to
-   (and, for Instagram, link an Instagram Business/Creator account to that Page).
-3. Set environment variables:
-     META_PAGE_ID, META_PAGE_ACCESS_TOKEN, META_IG_USER_ID (only needed if instagram enabled)
-4. Set posting.accounts.facebook / instagram enabled: true in config.yaml.
+Setup is done on Settings -> Posting -> Facebook / Instagram, which have
+step-by-step guides and boxes for the credentials.
 
-Note: Instagram's Content Publishing API needs the video reachable at a public URL during
-publish. If Clip Forge is running purely locally with no public host, Instagram posting will
-fail until you either (a) run this on a machine/server with a public URL for the converted
-folder, or (b) add your own upload-to-cloud-storage step before calling this module.
+Instagram's Content Publishing API downloads the video from a URL at publish time
+rather than accepting an upload. Clip Forge handles that by uploading the clip to
+a storage bucket first and passing Instagram a short-lived signed link (see
+poster/storage.py), or - if you have your own public web folder that the converted
+clips are synced to - by pointing at META_PUBLIC_VIDEO_URL_BASE.
 """
 import os
 import time
 import requests
+
+from poster import storage
 
 GRAPH = "https://graph.facebook.com/v20.0"
 
@@ -48,13 +45,19 @@ def _post_instagram(clip, ig_user_id, token, public_video_url):
         return False, str(create)
     container_id = create["id"]
 
-    for _ in range(30):
+    # Instagram downloads and processes the video in the background
+    for _ in range(60):
         status = requests.get(
-            f"{GRAPH}/{container_id}", params={"fields": "status_code", "access_token": token}
+            f"{GRAPH}/{container_id}", params={"fields": "status_code,status", "access_token": token},
+            timeout=30,
         ).json()
         if status.get("status_code") == "FINISHED":
             break
+        if status.get("status_code") == "ERROR":
+            return False, f"Instagram couldn't process the video: {status.get('status') or status}"
         time.sleep(5)
+    else:
+        return False, "Instagram was still processing the video after 5 minutes"
 
     publish = requests.post(
         f"{GRAPH}/{ig_user_id}/media_publish",
@@ -81,11 +84,21 @@ def post(cfg, clip, platform="facebook"):
         ig_user_id = os.environ.get("META_IG_USER_ID")
         public_video_url = os.environ.get("META_PUBLIC_VIDEO_URL_BASE")
         if not ig_user_id:
-            return False, "missing META_IG_USER_ID environment variable"
-        if not public_video_url:
-            return False, ("missing META_PUBLIC_VIDEO_URL_BASE - Instagram requires a public URL "
-                            "to fetch the video from (see poster/facebook_instagram.py notes)")
-        url = f"{public_video_url.rstrip('/')}/{os.path.basename(clip['converted_path'])}"
-        return _post_instagram(clip, ig_user_id, token, url)
+            return False, "missing META_IG_USER_ID - add it under Settings -> Posting -> Instagram"
+        if storage.configured():
+            key = f"clip-forge/{os.path.basename(clip['converted_path'])}"
+            url, delete = storage.upload_temporary(clip["converted_path"], key)
+            try:
+                return _post_instagram(clip, ig_user_id, token, url)
+            finally:
+                try:
+                    delete()  # Instagram has its own copy by now (or failed) - don't leave it in the bucket
+                except Exception:  # noqa: BLE001
+                    pass
+        if public_video_url:
+            url = f"{public_video_url.rstrip('/')}/{os.path.basename(clip['converted_path'])}"
+            return _post_instagram(clip, ig_user_id, token, url)
+        return False, ("Instagram needs somewhere to download the video from - set up video hosting "
+                       "under Settings -> Posting -> Instagram")
 
     return False, f"unknown platform {platform}"

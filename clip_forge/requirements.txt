@@ -12,3 +12,4 @@ python-dotenv>=1.0
 google-api-python-client>=2.100   # YouTube
 google-auth-oauthlib>=1.2         # YouTube OAuth
 tweepy>=4.14                      # Twitter/X
+boto3>=1.34                       # Instagram video hosting (storage bucket)

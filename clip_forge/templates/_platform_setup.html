@@ -13,9 +13,11 @@
       (Error 403: access_denied).</b></li>
     <li>Open <b>APIs &amp; Services &rarr; Credentials &rarr; Create credentials &rarr; OAuth client ID</b>, choose
       application type <b>Desktop app</b>, and download the JSON file.</li>
-    <li>Rename it to <code>youtube_client_secret.json</code> and put it in the <code>clip_forge/poster/</code> folder.</li>
-    <li>Switch YouTube on above and save. The first time Clip Forge posts, a browser window opens on this PC &mdash;
-      sign in to your channel and allow access. That creates <code>youtube_token.json</code>, so later posts don't ask again.</li>
+    <li>Choose that file under <b>OAuth client file</b> above and click <b>Save Settings</b>.</li>
+    <li>Click <b>Connect YouTube</b>. A Google sign-in window opens on this PC &mdash; sign in to your channel and allow
+      access (if Google warns the app isn't verified, click <b>Continue</b>; it's your own app). Reload this page: it should
+      say <b>Channel connected</b>.</li>
+    <li>Switch YouTube on above and save.</li>
   </ol>
   <h4 class="setup-h">Good to know</h4>
   <ul>
@@ -23,7 +25,7 @@
       until the project passes Google's API compliance audit. You can publish them by hand in YouTube Studio meanwhile.</li>
     <li><b>About 6 uploads a day.</b> The default API quota is 10,000 units/day and each upload costs about 1,600.</li>
     <li>While the consent screen is in "Testing" mode, the sign-in expires after 7 days. If posting starts failing
-      with an auth error, delete <code>poster/youtube_token.json</code> and it will ask you to sign in again.</li>
+      with an auth error, click <b>Reconnect</b> above.</li>
   </ul>
 
 {% elif p.id == 'facebook' %}
@@ -40,17 +42,15 @@
       (<b>Extend Access Token</b>).</li>
     <li>Back in the Explorer, with the long-lived token, request <code>me/accounts</code>. Find your Page in the result
       and copy its <code>id</code> and <code>access_token</code> &mdash; a Page token made this way doesn't expire.</li>
-    <li>Add them to <code>.env</code> in the Clip Forge folder:
-      <pre>META_PAGE_ID=your-page-id
-META_PAGE_ACCESS_TOKEN=your-page-token</pre></li>
-    <li>Reload this page to check both are ticked, then switch Facebook on above and save.</li>
+    <li>Paste them into <b>Page ID</b> and <b>Page access token</b> above.</li>
+    <li>Switch Facebook on above and click <b>Save Settings</b>. Both should show a green tick.</li>
   </ol>
 
 {% elif p.id == 'instagram' %}
   <h3>How to set up Instagram</h3>
-  <p class="reason">Instagram needs one extra thing Clip Forge can't provide on its own: the video has to be
-    downloadable from a <b>public web address</b> at the moment it's published. Instagram's servers fetch it from
-    there &mdash; there's no way to upload the file directly. Read step 5 before starting.</p>
+  <p class="subtle">Instagram doesn't accept uploaded files &mdash; its servers download the video from a web address
+    when it's published. Clip Forge handles that by putting each clip in a <b>storage bucket</b> for a few minutes and
+    giving Instagram a private link that expires after an hour, then deleting it. Cloudflare R2's free tier is plenty.</p>
   <ol>
     <li>Your Instagram account must be a <b>Business</b> or <b>Creator</b> account, linked to a Facebook Page
       (Instagram app &rarr; Settings &rarr; Account type and tools).</li>
@@ -59,16 +59,26 @@ META_PAGE_ACCESS_TOKEN=your-page-token</pre></li>
       and <code>instagram_content_publish</code>.</li>
     <li>Find your Instagram account ID: in the Graph API Explorer request
       <code>your-page-id?fields=instagram_business_account</code> and copy the <code>id</code> inside it.</li>
-    <li>Add it to <code>.env</code>: <pre>META_IG_USER_ID=your-instagram-account-id</pre></li>
-    <li>Make your converted clips reachable at a public address &mdash; for example by syncing the
-      <code>data/converted</code> folder to a Cloudflare R2 or Amazon S3 bucket with public access. Clip Forge
-      posts <code>&lt;that address&gt;/&lt;clip id&gt;.mp4</code>. Add the folder's address to <code>.env</code>:
-      <pre>META_PUBLIC_VIDEO_URL_BASE=https://your-bucket.example.com/clips</pre></li>
-    <li>Reload this page to check everything is ticked, then switch Instagram on above and save.</li>
+    <li>Paste it into <b>Instagram account ID</b> above. The Page access token is shared with Facebook &mdash; if you
+      already saved it there, it's ticked here too.</li>
+    <li>Set up video hosting with a storage bucket. For Cloudflare R2:
+      <ol>
+        <li>Sign in to the <a href="https://dash.cloudflare.com/" target="_blank" rel="noopener">Cloudflare dashboard</a>,
+          open <b>R2 Object Storage</b> and create a bucket (any name, e.g. <code>clip-forge</code>). Leave it private.</li>
+        <li>On the R2 overview page, click <b>Manage API tokens &rarr; Create API token</b>, give it
+          <b>Object Read &amp; Write</b> permission for that bucket, and create it.</li>
+        <li>Copy the <b>Access Key ID</b>, <b>Secret Access Key</b> and the <b>S3 endpoint</b>
+          (<code>https://&lt;account-id&gt;.r2.cloudflarestorage.com</code>) into <b>Storage bucket</b> above, plus the
+          bucket name. Leave Region blank.</li>
+      </ol>
+      Using Amazon S3 instead? Fill in the bucket, an IAM access key with read/write on it, and the bucket's region,
+      and leave Endpoint blank.</li>
+    <li>Switch Instagram on above and click <b>Save Settings</b>.</li>
   </ol>
   <h4 class="setup-h">Good to know</h4>
   <ul>
     <li>Clips are published as Reels.</li>
+    <li>Already sync your converted clips to a public web folder? Use <b>Your own public web folder</b> instead of a bucket.</li>
     <li>Instagram limits how many posts an app can publish per 24 hours &mdash; far above one a day, so it won't matter here.</li>
   </ul>
 
@@ -76,18 +86,25 @@ META_PAGE_ACCESS_TOKEN=your-page-token</pre></li>
   <h3>How to set up TikTok</h3>
   <ol>
     <li>Go to <a href="https://developers.tiktok.com/" target="_blank" rel="noopener">TikTok for Developers</a>,
-      create an app, and add the <b>Login Kit</b> and <b>Content Posting API</b> products.</li>
-    <li>Request the <code>video.publish</code> scope.</li>
-    <li>Sign in with the TikTok account you want to post to through your app's login flow, to get an access token.</li>
-    <li>Add it to <code>.env</code>: <pre>TIKTOK_ACCESS_TOKEN=your-access-token</pre></li>
-    <li>Reload this page to check it's ticked, then switch TikTok on above and save.</li>
+      create an app, and add the <b>Login Kit</b> and <b>Content Posting API</b> products, with the
+      <code>video.publish</code> scope.</li>
+    <li>Under Login Kit, add a <b>Redirect URI</b>. It just needs to be an <code>https://</code> address you control
+      &mdash; it doesn't have to load (e.g. your GitHub profile URL works). TikTok sends you there after sign-in.</li>
+    <li>Copy the app's <b>Client key</b> and <b>Client secret</b>, and the redirect URI exactly as you registered it,
+      into <b>Auto-renewing sign-in</b> above, then click <b>Save Settings</b>.</li>
+    <li>Under <b>Connect TikTok</b> above, open the sign-in link and approve with the account you want to post to.</li>
+    <li>Copy the whole address you land on from the browser's address bar, paste it in, and click
+      <b>Finish connecting</b>. The refresh token gets a green tick.</li>
+    <li>Switch TikTok on above and save.</li>
   </ol>
   <h4 class="setup-h">Good to know</h4>
   <ul>
     <li><b>Posts are private until TikTok audits your app.</b> Unaudited apps can only post videos visible to the
       account owner. Once TikTok approves your app for public posting, this restriction lifts. Clip Forge can't get around it.</li>
-    <li><b>Access tokens expire after 24 hours</b>, and Clip Forge doesn't renew them automatically yet &mdash; you'll
-      need to paste a fresh token into <code>.env</code> before each day's post.</li>
+    <li>TikTok sign-ins last 24 hours, so Clip Forge renews it automatically before every post using the refresh
+      token, which lasts a year. If that ever stops working, run Connect TikTok again.</li>
+    <li>While your app is in TikTok's sandbox, the account you post to must be added as a target user in the app's
+      Sandbox settings.</li>
   </ul>
 
 {% elif p.id == 'twitter' %}
@@ -99,12 +116,8 @@ META_PAGE_ACCESS_TOKEN=your-page-token</pre></li>
     <li>In the app's <b>User authentication settings</b>, set app permissions to <b>Read and write</b>.</li>
     <li>On the app's <b>Keys and tokens</b> page, generate the <b>API Key and Secret</b> and the <b>Access Token and
       Secret</b>. Generate the access token <i>after</i> switching to Read and write, or it won't be allowed to post.</li>
-    <li>Add all four to <code>.env</code>:
-      <pre>TWITTER_API_KEY=...
-TWITTER_API_SECRET=...
-TWITTER_ACCESS_TOKEN=...
-TWITTER_ACCESS_SECRET=...</pre></li>
-    <li>Reload this page to check all four are ticked, then switch Twitter / X on above and save.</li>
+    <li>Paste all four into the boxes above.</li>
+    <li>Switch Twitter / X on above and click <b>Save Settings</b>. All four should show a green tick.</li>
   </ol>
 {% endif %}
   <p class="subtle">Keep <b>Dry run</b> (Posting &rarr; Schedule) on until you've finished setup, then turn it off and use

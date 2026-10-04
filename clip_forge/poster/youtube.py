@@ -52,6 +52,12 @@ def _get_service():
     return build("youtube", "v3", credentials=creds)
 
 
+def connect():
+    """Runs the one-time Google sign-in now (from Settings), instead of waiting
+    for the first post to trigger it."""
+    _get_service()
+
+
 def post(cfg, clip, platform="youtube"):
     from googleapiclient.http import MediaFileUpload
 

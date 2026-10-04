@@ -10,7 +10,20 @@
   {% endfor %}
 </div>
 
-<form method="post" action="/settings/save" id="settings-form">
+{% macro cred_row(v) %}
+  <div class="cred-row {{ 'ok' if v.present else ('missing' if v.required else 'pending') }}">
+    <label class="field-label"><span class="tick">{{ '✓' if v.present else ('✗' if v.required else '·') }}</span>
+      {{ v.label }}{% if not v.required %} <span class="subtle">(optional)</span>{% endif %}</label>
+    {% if v.secret %}
+      <input type="password" name="cred__{{ v.name }}" autocomplete="off" spellcheck="false"
+             placeholder="{{ ('Saved, ending ' ~ v.shown ~ ' - paste a new one to replace it') if v.present else 'Paste here' }}">
+    {% else %}
+      <input type="text" name="cred__{{ v.name }}" value="{{ v.shown }}" spellcheck="false">
+    {% endif %}
+  </div>
+{% endmacro %}
+
+<form method="post" action="/settings/save" id="settings-form" enctype="multipart/form-data">
 
   {# ---------------- VIDEO ---------------- #}
   <div class="tab-panel" data-tab-panel="video">
@@ -168,19 +181,60 @@
           <p class="reason">Switched on, but setup isn't finished - posts to {{ p.label }} will fail until
             everything below is ticked.</p>
         {% endif %}
-        <h4 class="setup-h">Setup checklist</h4>
-        <ul class="checklist">
-          {% for c in p.checks %}
-            <li class="{{ 'ok' if c.present else ('missing' if c.required else 'pending') }}">
-              <span class="tick">{{ '✓' if c.present else ('✗' if c.required else '…') }}</span>
-              <code>{{ c.name }}</code>
-              {% if c.kind == 'env' %}<span class="subtle">in <code>.env</code></span>{% endif %}
-              {% if c.note %}<span class="subtle">&mdash; {{ c.note }}</span>{% endif %}
-            </li>
-          {% endfor %}
-        </ul>
-        <p class="subtle">After editing <code>.env</code> or adding a file, reload this page &mdash; no restart needed.
-          Only whether each value is set is shown here, never the value itself.</p>
+        {% if p.fields or p.options %}
+          <h4 class="setup-h">Credentials</h4>
+          {% for v in p.fields %}{{ cred_row(v) }}{% endfor %}
+          {% if p.options %}
+            <h4 class="setup-h">{{ p.options.title }} <span class="subtle">&mdash; set up one of these</span></h4>
+            {% for ch in p.options.choices %}
+              <details class="cred-choice" {{ 'open' if ch.complete or (loop.first and not p.options.choices | selectattr('complete') | list) }}>
+                <summary><span class="tick {{ 'ok' if ch.complete else '' }}">{{ '✓' if ch.complete else '○' }}</span> {{ ch.title }}</summary>
+                {% for v in ch.fields %}{{ cred_row(v) }}{% endfor %}
+              </details>
+            {% endfor %}
+          {% endif %}
+          <p class="subtle">Saved to <code>.env</code> in the Clip Forge folder when you click <b>Save Settings</b>.
+            Secret values are never shown again &mdash; leave a box blank to keep what's saved.</p>
+        {% endif %}
+
+        {% if p.id == 'youtube' %}
+          {% set cs = p.files[0] %}{% set tok = p.files[1] %}
+          <h4 class="setup-h">Credentials</h4>
+          <div class="cred-row {{ 'ok' if cs.present else 'missing' }}">
+            <label class="field-label"><span class="tick">{{ '✓' if cs.present else '✗' }}</span>
+              OAuth client file {% if cs.present %}<span class="subtle">(uploaded &mdash; choose another to replace it)</span>{% endif %}</label>
+            <input type="file" name="youtube_client_secret" accept=".json,application/json">
+          </div>
+          <div class="cred-row {{ 'ok' if tok.present else 'pending' }}">
+            <label class="field-label"><span class="tick">{{ '✓' if tok.present else '·' }}</span>
+              Channel {{ 'connected' if tok.present else 'not connected yet' }}</label>
+            <div class="actions">
+              {% if cs.present %}
+                <button class="btn" type="submit" formaction="/settings/youtube/connect" formnovalidate>{{ 'Reconnect' if tok.present else 'Connect YouTube' }}</button>
+              {% endif %}
+              {% if tok.present %}
+                <button class="btn danger" type="submit" formaction="/settings/youtube/disconnect" formnovalidate>Disconnect</button>
+              {% endif %}
+            </div>
+            <p class="subtle">{{ 'Connect opens a Google sign-in window on this PC - sign in to your channel and allow access.' if cs.present else 'Upload the OAuth client file and save, then connect your channel here.' }}</p>
+          </div>
+        {% endif %}
+
+        {% if p.id == 'tiktok' %}
+          <h4 class="setup-h">Connect TikTok</h4>
+          {% if tiktok_auth_url %}
+            <ol class="connect-steps">
+              <li><a href="{{ tiktok_auth_url }}" target="_blank" rel="noopener">Open TikTok sign-in</a> and approve Clip Forge.</li>
+              <li>TikTok sends you to your redirect URI &mdash; the page itself may not load, that's fine. Copy the
+                <b>whole address</b> from the browser's address bar and paste it here:
+                <input type="text" name="tiktok_redirect_result" spellcheck="false" placeholder="https://...?code=...&amp;state=..."></li>
+              <li><button class="btn" type="submit" formaction="/settings/tiktok/connect" formnovalidate>Finish connecting</button></li>
+            </ol>
+          {% else %}
+            <p class="subtle">Fill in the client key, client secret and redirect URI under <b>Auto-renewing sign-in</b>
+              and save &mdash; the sign-in link appears here.</p>
+          {% endif %}
+        {% endif %}
       </div>
       {% include "_platform_setup.html" %}
     </div>
