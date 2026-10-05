@@ -1,0 +1,22 @@
+{% extends "base.html" %}
+{% block content %}
+<h1>Errors</h1>
+<div class="subtle">{{ clips|length }} clip{{ '' if clips|length == 1 else 's' }} with an unresolved error.
+  Rejecting a clip, or fixing it so it moves on, clears it from here.</div>
+
+<div class="error-list">
+{% for c in clips %}
+  <div class="error-row">
+    <div class="error-head">
+      <span class="error-stage">{{ stage_labels.get(c.error_stage, 'Failed') }}</span>
+      <span class="clip-title">{{ c.title or c.original_filename }}</span>
+      <span class="subtle">{{ c.updated_at|replace('T', ' ') }}</span>
+      <a class="btn" href="{{ c.where_url }}">Open in {{ c.where }}</a>
+    </div>
+    <pre class="error-message">{{ c.error_message }}</pre>
+  </div>
+{% else %}
+  <p class="subtle">No errors.</p>
+{% endfor %}
+</div>
+{% endblock %}

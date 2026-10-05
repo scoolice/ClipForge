@@ -18,13 +18,13 @@
 </div>
 
 <div class="stats-grid">
-  <div class="stat-card"><div class="num" id="c-inbox">{{ counts.inbox }}</div><div class="label">INBOX</div></div>
-  <div class="stat-card"><div class="num" id="c-pipeline">{{ counts.pipeline }}</div><div class="label">IN PIPELINE</div></div>
-  <div class="stat-card orange"><div class="num" id="c-review">{{ counts.review }}</div><div class="label">REVIEW</div></div>
-  <div class="stat-card blue"><div class="num" id="c-queue">{{ counts.queue }}</div><div class="label">QUEUE</div></div>
-  <div class="stat-card green"><div class="num" id="c-posted">{{ counts.posted }}</div><div class="label">POSTED</div></div>
-  <div class="stat-card"><div class="num" id="c-rejected">{{ counts.rejected }}</div><div class="label">REJECTED</div></div>
-  <div class="stat-card"><div class="num" id="c-errors">{{ counts.errors }}</div><div class="label">ERRORS</div></div>
+  <a class="stat-card" href="#" onclick="openInbox(); return false;" title="Open the inbox folder"><div class="num" id="c-inbox">{{ counts.inbox }}</div><div class="label">INBOX</div></a>
+  <a class="stat-card" href="/pipeline"><div class="num" id="c-pipeline">{{ counts.pipeline }}</div><div class="label">IN PIPELINE</div></a>
+  <a class="stat-card orange" href="/review"><div class="num" id="c-review">{{ counts.review }}</div><div class="label">REVIEW</div></a>
+  <a class="stat-card blue" href="/queue"><div class="num" id="c-queue">{{ counts.queue }}</div><div class="label">QUEUE</div></a>
+  <a class="stat-card green" href="/posted"><div class="num" id="c-posted">{{ counts.posted }}</div><div class="label">POSTED</div></a>
+  <a class="stat-card" href="/rejected"><div class="num" id="c-rejected">{{ counts.rejected }}</div><div class="label">REJECTED</div></a>
+  <a class="stat-card{{ ' red' if counts.errors else '' }}" id="errors-card" href="/errors"><div class="num" id="c-errors">{{ counts.errors }}</div><div class="label">ERRORS</div></a>
 </div>
 
 <div class="next-post">
@@ -76,6 +76,7 @@ function applyCounts(counts) {
   document.getElementById('c-posted').textContent = counts.posted;
   document.getElementById('c-rejected').textContent = counts.rejected;
   document.getElementById('c-errors').textContent = counts.errors;
+  document.getElementById('errors-card').classList.toggle('red', counts.errors > 0);
 }
 
 let forgeActivity = null;

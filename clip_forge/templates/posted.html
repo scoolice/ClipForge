@@ -11,7 +11,14 @@
     <td>{{ c.posted_at }}</td>
     <td>
       {% for name, result in c.platforms.items() %}
-        <span class="{{ 'flag-pill none' if result.ok else 'flag-pill' }}" style="margin-right:6px;">{{ name }}</span>
+        {% set cls = 'flag-pill none' if result.ok else 'flag-pill' %}
+        {% if result.ok and (result.info or '').startswith('http') %}
+          <a class="{{ cls }} platform-link" style="margin-right:6px;" href="{{ result.info }}"
+             target="_blank" rel="noopener" title="Open the post">{{ name }} &#x2197;</a>
+        {% else %}
+          {# no link to give: a failed platform, or one that doesn't return one (TikTok's private uploads) #}
+          <span class="{{ cls }}" style="margin-right:6px;" title="{{ result.info }}">{{ name }}</span>
+        {% endif %}
       {% endfor %}
     </td>
   </tr>

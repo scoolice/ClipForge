@@ -49,7 +49,7 @@ def run_post(cfg=None, conn=None, force=False, clip_id=None):
             logger.warning(f"post now: clip {clip_id} is no longer in the queue -- nothing posted")
             return False
     else:
-        clip = db.oldest_queue_item(conn)
+        clip = db.next_queue_item(conn)
     if not clip:
         logger.info("queue is empty -- nothing to post")
         return False

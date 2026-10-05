@@ -1,7 +1,8 @@
 {% extends "base.html" %}
 {% block content %}
 <h1>Queue</h1>
-<div class="subtle">{{ clips|length }} clip(s) approved and waiting to post, oldest first &mdash; the daily post takes the top one</div>
+<div class="subtle">{{ total }} clip(s) approved and waiting to post. The daily post takes the clip at #1 &mdash;
+  drag rows (or use the arrows) to change what goes out next.</div>
 
 <div class="post-targets">
   {% if platforms %}
@@ -16,17 +17,59 @@
   {% endif %}
 </div>
 
-<table class="plain" style="margin-top:16px;">
-  <tr><th>Title</th><th>Score</th><th>Duration</th><th>Approved</th><th></th></tr>
+<div class="queue-tools">
+  <form method="get" action="/queue" class="queue-filters">
+    <label>Score
+      <input type="number" name="score_min" min="0" max="10" step="1" placeholder="min" value="{{ filters.score_min|int if filters.score_min is not none }}">
+      &ndash;
+      <input type="number" name="score_max" min="0" max="10" step="1" placeholder="max" value="{{ filters.score_max|int if filters.score_max is not none }}">
+    </label>
+    <label>Duration (s)
+      <input type="number" name="dur_min" min="0" step="1" placeholder="min" value="{{ filters.dur_min|int if filters.dur_min is not none }}">
+      &ndash;
+      <input type="number" name="dur_max" min="0" step="1" placeholder="max" value="{{ filters.dur_max|int if filters.dur_max is not none }}">
+    </label>
+    <label>Approved
+      <input type="date" name="approved_from" value="{{ filters.approved_from or '' }}">
+      &ndash;
+      <input type="date" name="approved_to" value="{{ filters.approved_to or '' }}">
+    </label>
+    <button class="btn" type="submit">Filter</button>
+    {% if filtered %}<a class="btn" href="/queue">Clear</a>{% endif %}
+  </form>
+  <form method="post" action="/queue/sort" class="queue-sort"
+        onsubmit="return this.by.value !== '' && confirm('Reorder the whole queue: ' + this.by.options[this.by.selectedIndex].text.toLowerCase() + '?');">
+    <select name="by">
+      <option value="">Sort queue&hellip;</option>
+      {% for key, label in sorts.items() %}<option value="{{ key }}">{{ label }}</option>{% endfor %}
+    </select>
+    <button class="btn" type="submit">Apply</button>
+  </form>
+</div>
+{% if filtered %}<div class="subtle">Showing {{ clips|length }} of {{ total }}. Reordering moves these clips among
+  themselves; hidden clips keep their places.</div>{% endif %}
+
+<table class="plain queue-table" style="margin-top:16px;">
+  <thead>
+  <tr><th></th><th>#</th><th>Title</th><th>Score</th><th>Duration</th><th>Approved</th><th></th></tr>
+  </thead>
+  <tbody id="queue-body">
   {% for c in clips %}
-  <tr>
-    <td>{{ c.title or c.original_filename }}{% if loop.first %} <span class="flag-pill none">next up</span>{% endif %}</td>
-    <td>{{ c.score }}/10</td>
+  <tr draggable="true" data-id="{{ c.id }}">
+    <td class="drag-handle" title="Drag to reorder">&#x2630;</td>
+    <td class="queue-pos">{{ c.position }}</td>
+    <td>{{ c.title or c.original_filename }}{% if c.position == 1 %} <span class="flag-pill none">next up</span>{% endif %}</td>
+    <td>{{ c.score if c.score is not none else '-' }}/10</td>
     <td>{{ (c.duration_seconds or 0)|round(0)|int }}s</td>
-    <td>{{ c.updated_at }}</td>
+    <td>{{ (c.approved_at or '')[:16]|replace('T', ' ') }}</td>
     <td class="queue-actions">
+      <button class="btn icon" type="button" onclick="moveRow(this, -1)" title="Move up">&uarr;</button>
+      <button class="btn icon" type="button" onclick="moveRow(this, 1)" title="Move down">&darr;</button>
+      <form method="post" action="/queue/{{ c.id }}/top" style="display:inline;">
+        <button class="btn" type="submit" title="Post this one next" {{ 'disabled' if c.position == 1 }}>Top</button>
+      </form>
       <form method="post" action="/queue/{{ c.id }}/post" style="display:inline;"
-            onsubmit='return confirm({{ ('Post \u201c' ~ (c.title or c.original_filename) ~ '\u201d now to ' ~ (platforms | map(attribute='label') | join(', ')) ~ '?' ~ (' (Dry run is on: nothing will be uploaded, and the clip goes back to Review.)' if dry_run else ' This publishes it for real.')) | tojson }});'>
+            onsubmit='return confirm({{ ('Post “' ~ (c.title or c.original_filename) ~ '” now to ' ~ (platforms | map(attribute='label') | join(', ')) ~ '?' ~ (' (Dry run is on: nothing will be uploaded, and the clip goes back to Review.)' if dry_run else ' This publishes it for real.')) | tojson }});'>
         <button class="btn green" type="submit" {{ 'disabled title="No platforms are switched on"' if not platforms }}>Post Now</button>
       </form>
       <form method="post" action="/clip/{{ c.id }}/reconvert" style="display:inline;">
@@ -35,7 +78,47 @@
     </td>
   </tr>
   {% else %}
-  <tr><td colspan="5" class="subtle">Queue is empty.</td></tr>
+  <tr><td colspan="7" class="subtle">{{ 'No clips match these filters.' if filtered else 'Queue is empty.' }}</td></tr>
   {% endfor %}
+  </tbody>
 </table>
+
+<script>
+const body = document.getElementById('queue-body');
+
+function saveOrder() {
+  const ids = [...body.querySelectorAll('tr[data-id]')].map(r => r.dataset.id);
+  fetch('/queue/reorder', {method: 'POST', headers: {'Content-Type': 'application/json'},
+                           body: JSON.stringify({ids})})
+    .then(() => location.reload());  // refreshes the # column and "next up"
+}
+
+function moveRow(btn, dir) {
+  const row = btn.closest('tr');
+  const other = dir < 0 ? row.previousElementSibling : row.nextElementSibling;
+  if (!other) return;
+  if (dir < 0) body.insertBefore(row, other); else body.insertBefore(other, row);
+  saveOrder();
+}
+
+let dragged = null;
+body.addEventListener('dragstart', e => {
+  dragged = e.target.closest('tr');
+  dragged.classList.add('dragging');
+  e.dataTransfer.effectAllowed = 'move';
+});
+body.addEventListener('dragover', e => {
+  const over = e.target.closest('tr[data-id]');
+  if (!dragged || !over || over === dragged) return;
+  e.preventDefault();
+  const r = over.getBoundingClientRect();
+  body.insertBefore(dragged, e.clientY > r.top + r.height / 2 ? over.nextSibling : over);
+});
+body.addEventListener('dragend', () => {
+  if (!dragged) return;
+  dragged.classList.remove('dragging');
+  dragged = null;
+  saveOrder();
+});
+</script>
 {% endblock %}

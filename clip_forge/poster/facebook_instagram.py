@@ -64,9 +64,20 @@ def _post_instagram(clip, ig_user_id, token, public_video_url):
         data={"creation_id": container_id, "access_token": token},
         timeout=60,
     ).json()
-    if "id" in publish:
-        return True, f"instagram media id {publish['id']}"
-    return False, str(publish)
+    if "id" not in publish:
+        return False, str(publish)
+    # the publish call only returns a media id - ask for the post's link so the
+    # Posted page can open it
+    try:
+        media = requests.get(
+            f"{GRAPH}/{publish['id']}", params={"fields": "permalink", "access_token": token},
+            timeout=30,
+        ).json()
+        if media.get("permalink"):
+            return True, media["permalink"]
+    except (requests.RequestException, ValueError):
+        pass
+    return True, f"instagram media id {publish['id']}"
 
 
 def post(cfg, clip, platform="facebook"):

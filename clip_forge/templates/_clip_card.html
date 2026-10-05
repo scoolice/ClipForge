@@ -1,8 +1,5 @@
 {# One clip's card, shared by the Review and In Pipeline pages. Expects `c` (the clip,
    with c.flags) and `title_max`. #}
-{% set stage_labels = {'convert': 'Conversion failed', 'analyze': 'Analysis failed',
-                        'metadata': 'Caption generation failed', 'post': 'Posting failed',
-                        'quota': 'Waiting for Gemini quota'} %}
   {% set stage = c.error_stage if c.error_message else None %}
   {% set has_video = c.converted_path and stage != 'convert' and c.status != 'converting' %}
   <div class="clip-card{{ ' needs-attention' if c.error_message else '' }}">

@@ -297,7 +297,8 @@ def review_approve(clip_id):
     # approving is the user's call that the clip is good to go, so any analysis,
     # caption or posting error flagged on it counts as handled
     db.update_clip(CONN, clip_id, **_review_form_updates(clip),
-                    status="queue", error_message=None, error_stage=None)
+                    status="queue", error_message=None, error_stage=None,
+                    approved_at=db.now(), queue_position=db.queue_end_position(CONN))
     LOGGER.info(f"{clip_id}: approved from dashboard -> queue")
     return _back()
 
@@ -327,14 +328,86 @@ def review_regenerate(clip_id):
     return _back()
 
 
+# one-off sorts for the Queue page's "Sort queue" menu: (label, key, highest first)
+QUEUE_SORTS = {
+    "score_desc": ("Highest score first", lambda c: c.get("score") or 0, True),
+    "score_asc": ("Lowest score first", lambda c: c.get("score") or 0, False),
+    "duration_asc": ("Shortest first", lambda c: c.get("duration_seconds") or 0, False),
+    "duration_desc": ("Longest first", lambda c: c.get("duration_seconds") or 0, True),
+    "approved_asc": ("Oldest approval first", lambda c: c.get("approved_at") or "", False),
+    "approved_desc": ("Newest approval first", lambda c: c.get("approved_at") or "", True),
+}
+
+
+def _float_arg(name):
+    try:
+        return float(request.args[name])
+    except (KeyError, ValueError):
+        return None
+
+
+def _queue_filters():
+    """The Queue page's filter values from the query string (None = not set)."""
+    return {
+        "score_min": _float_arg("score_min"), "score_max": _float_arg("score_max"),
+        "dur_min": _float_arg("dur_min"), "dur_max": _float_arg("dur_max"),
+        "approved_from": request.args.get("approved_from") or None,
+        "approved_to": request.args.get("approved_to") or None,
+    }
+
+
+def _matches(clip, f):
+    score, dur = clip.get("score") or 0, clip.get("duration_seconds") or 0
+    day = (clip.get("approved_at") or "")[:10]
+    return not ((f["score_min"] is not None and score < f["score_min"])
+                or (f["score_max"] is not None and score > f["score_max"])
+                or (f["dur_min"] is not None and dur < f["dur_min"])
+                or (f["dur_max"] is not None and dur > f["dur_max"])
+                or (f["approved_from"] and day < f["approved_from"])
+                or (f["approved_to"] and day > f["approved_to"]))
+
+
 @app.route("/queue")
 def queue():
     import poster
-    # oldest first - the same order the daily post works through them
-    clips = db.list_by_status(CONN, "queue", order="created_at ASC")
-    return render_template("queue.html", clips=clips, counts=counts_full(),
+    all_clips = db.list_queue(CONN)  # posting order - the daily post takes the first
+    for pos, c in enumerate(all_clips, start=1):
+        c["position"] = pos
+    filters = _queue_filters()
+    clips = [c for c in all_clips if _matches(c, filters)]
+    return render_template("queue.html", clips=clips, total=len(all_clips), filters=filters,
+                            filtered=any(v is not None for v in filters.values()),
+                            sorts={k: v[0] for k, v in QUEUE_SORTS.items()}, counts=counts_full(),
                             platforms=[p for p in poster.setup_status(CFG) if p["enabled"]],
                             dry_run=CFG["posting"].get("dry_run", True))
+
+
+@app.route("/queue/reorder", methods=["POST"])
+def queue_reorder():
+    """Saves a drag-and-drop or arrow-button reorder from the Queue page."""
+    ids = (request.get_json(silent=True) or {}).get("ids") or []
+    db.reorder_queue(CONN, [str(i) for i in ids])
+    return jsonify({"ok": True})
+
+
+@app.route("/queue/<clip_id>/top", methods=["POST"])
+def queue_move_top(clip_id):
+    clip = db.get_clip(CONN, clip_id)
+    if clip and clip["status"] == "queue":
+        db.update_clip(CONN, clip_id, queue_position=db.queue_end_position(CONN, top=True))
+        LOGGER.info(f"{clip_id}: moved to the top of the queue - it posts next")
+    return redirect(request.referrer or url_for("queue"))
+
+
+@app.route("/queue/sort", methods=["POST"])
+def queue_sort():
+    sort = QUEUE_SORTS.get(request.form.get("by", ""))
+    if sort:
+        label, key, reverse = sort
+        clips = sorted(db.list_queue(CONN), key=key, reverse=reverse)
+        db.reorder_queue(CONN, [c["id"] for c in clips])
+        LOGGER.info(f"queue sorted: {label.lower()}")
+    return redirect(request.referrer or url_for("queue"))
 
 
 @app.route("/queue/<clip_id>/post", methods=["POST"])
@@ -380,6 +453,35 @@ def posted():
     return render_template("posted.html", clips=clips, counts=counts_full())
 
 
+def _error_location(clip):
+    """(label, url) of the tab where an errored clip can be fixed."""
+    if clip["status"] == "queue":
+        return "Queue", url_for("queue")
+    if db.review_ready(clip):
+        return "Review", url_for("review")
+    return "In Pipeline", url_for("in_pipeline")
+
+
+@app.route("/errors")
+def errors():
+    clips = db.open_errors(CONN)
+    for c in clips:
+        c["where"], c["where_url"] = _error_location(c)
+    return render_template("errors.html", clips=clips, counts=counts_full())
+
+
+def _log_open_errors():
+    """Writes every outstanding error into the activity log at startup. Each one was
+    logged when it happened, but those lines scroll out of Recent Activity."""
+    clips = db.open_errors(CONN)
+    if not clips:
+        return
+    LOGGER.warning(f"{len(clips)} clip(s) have an unresolved error (see the Errors page):")
+    for c in clips:
+        label = db.ERROR_STAGE_LABELS.get(c["error_stage"], "Failed")
+        LOGGER.error(f"{c['id']} ({c['original_filename']}): {label} - {c['error_message']}")
+
+
 def _gemini_key_env():
     return CFG["gemini"].get("api_key_env") or "GEMINI_API_KEY"
 
@@ -390,7 +492,7 @@ def _gemini_key_missing():
 
 @app.context_processor
 def _inject_setup_state():
-    return {"gemini_key_missing": _gemini_key_missing()}
+    return {"gemini_key_missing": _gemini_key_missing(), "stage_labels": db.ERROR_STAGE_LABELS}
 
 
 @app.before_request
@@ -772,5 +874,6 @@ if __name__ == "__main__":
     start_discord_watcher(CFG)
 
     LOGGER.info(f"Clip Forge starting on http://{CFG['pipeline']['host']}:{CFG['pipeline']['port']}")
+    _log_open_errors()
     app.run(host=CFG["pipeline"]["host"], port=CFG["pipeline"]["port"], debug=False,
             use_reloader=False, threaded=True)
