@@ -18,6 +18,18 @@ from poster import storage
 GRAPH = "https://graph.facebook.com/v20.0"  # base address of Meta's Graph API
 
 
+def _read_json(response):
+    """The response body as a dict. Meta normally answers in JSON, even for errors,
+    but an outage or proxy can send back an HTML page instead. Calling .json() on
+    that raises a confusing "Expecting value" error, so turn it into a message that
+    says what actually came back."""
+    try:
+        return response.json()
+    except ValueError:
+        body = response.text.strip().replace("\n", " ")[:300]
+        return {"error": f"Meta returned HTTP {response.status_code} with a non-JSON reply: {body}"}
+
+
 def _post_facebook(clip, page_id, token):
     """Uploads the video file straight to the Facebook Page."""
     caption = f"{clip.get('title', '')}\n{clip.get('caption', '')}\n{clip.get('hashtags', '')}"
@@ -28,7 +40,7 @@ def _post_facebook(clip, page_id, token):
             files={"source": video_file},
             timeout=300,
         )
-    response_data = response.json()
+    response_data = _read_json(response)
     if "id" in response_data:
         return True, f"https://facebook.com/{response_data['id']}"
     return False, str(response_data)
@@ -38,12 +50,12 @@ def _post_instagram(clip, ig_user_id, token, public_video_url):
     """Publishes a Reel in three steps: create a media "container" pointing at
     the video's URL, wait for Instagram to download and process it, then publish."""
     caption = f"{clip.get('title', '')}\n{clip.get('caption', '')}\n{clip.get('hashtags', '')}"
-    create = requests.post(
+    create = _read_json(requests.post(
         f"{GRAPH}/{ig_user_id}/media",
         data={"media_type": "REELS", "video_url": public_video_url,
               "caption": caption, "access_token": token},
         timeout=120,
-    ).json()
+    ))
     if "id" not in create:
         return False, str(create)
     container_id = create["id"]
@@ -52,10 +64,10 @@ def _post_instagram(clip, ig_user_id, token, public_video_url):
     # Check every 5 seconds, up to 60 times (5 minutes). The "else" on this for
     # loop runs only if the loop finished without hitting "break".
     for _ in range(60):
-        status = requests.get(
+        status = _read_json(requests.get(
             f"{GRAPH}/{container_id}", params={"fields": "status_code,status", "access_token": token},
             timeout=30,
-        ).json()
+        ))
         if status.get("status_code") == "FINISHED":
             break
         if status.get("status_code") == "ERROR":
@@ -64,20 +76,20 @@ def _post_instagram(clip, ig_user_id, token, public_video_url):
     else:
         return False, "Instagram was still processing the video after 5 minutes"
 
-    publish = requests.post(
+    publish = _read_json(requests.post(
         f"{GRAPH}/{ig_user_id}/media_publish",
         data={"creation_id": container_id, "access_token": token},
         timeout=60,
-    ).json()
+    ))
     if "id" not in publish:
         return False, str(publish)
     # the publish call only returns a media id - ask for the post's link so the
     # Posted page can open it
     try:
-        media = requests.get(
+        media = _read_json(requests.get(
             f"{GRAPH}/{publish['id']}", params={"fields": "permalink", "access_token": token},
             timeout=30,
-        ).json()
+        ))
         if media.get("permalink"):
             return True, media["permalink"]
     except (requests.RequestException, ValueError):

@@ -40,7 +40,9 @@ def generate_metadata(cfg, client, description, game=None, logger=None):
     # to the configured default only if detection came back empty, and if that's also
     # empty, let the model infer it from the description rather than assuming one game
     detected_game = (game or "").strip()
-    configured_game = metadata_settings.get("game_context", "").strip()
+    # "or" also covers game_context being blank (null) in config.yaml, where .get()
+    # would return None instead of the default "".
+    configured_game = (metadata_settings.get("game_context") or "").strip()
     game_context = (detected_game
                     or configured_game
                     or "unknown - infer the game from the clip description")
@@ -105,8 +107,8 @@ def run(cfg, conn):
                 hashtags = f"{hashtags} {brand_tag}".strip()
             youtube_tags = ", ".join(result.get("youtube_tags", []))
 
-            # Clear only a metadata error; any other error still needs attention.
-            if clip.get("error_stage") == "metadata":
+            # Clear only a caption error; any other error still needs attention.
+            if clip.get("error_stage") in ("metadata", "metadata_quota"):
                 error_fields = {"error_message": None, "error_stage": None}
             else:
                 error_fields = {}
@@ -114,6 +116,13 @@ def run(cfg, conn):
                             hashtags=hashtags, youtube_tags=youtube_tags, **error_fields)
             logger.info(f"{clip_id}: metadata generated - '{title}'")
             processed += 1
+        except AllModelsOutOfQuota as error:
+            # Not the clip's fault: every Gemini model has used up its daily requests.
+            # It has its own stage (not "quota", which stage 2 uses) so stage 2 doesn't
+            # re-analyze an already-analyzed clip. The clip still has no title, so the
+            # next pipeline run tries its captions again once a model has quota.
+            db.update_clip(conn, clip_id, error_message=str(error), error_stage="metadata_quota")
+            logger.warning(f"{clip_id}: caption generation postponed - {error}")
         except Exception as error:  # noqa: BLE001
             # flag it on the Review card - otherwise the clip just sits there with
             # blank fields and no hint why. The next pipeline run retries it too,

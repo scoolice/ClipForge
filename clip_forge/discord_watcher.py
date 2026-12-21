@@ -345,6 +345,8 @@ def start_discord_watcher(cfg):
 
     _set_status("connecting", "Connecting to Discord...")
     _bot_thread = threading.Thread(target=_run, daemon=True, name="discord-watcher")
-    _bot_thread.start()
+    # Set the flag before starting the thread: if the bot fails straight away, the
+    # thread's own "_started = False" must come last, not be overwritten by this.
     _started = True
+    _bot_thread.start()
     logger.info("discord: watcher thread starting...")

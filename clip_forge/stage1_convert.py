@@ -295,7 +295,6 @@ def run(cfg, conn):
 
             dst_path = os.path.join(converted_dir, f"{clip_id}.mp4")
             thumb_path = os.path.join(thumbs_dir, f"{clip_id}.jpg")
-            logger.info("converting 1 clip(s)")
             logger.info(f"{clip_id}: normalizing "
                         f"({cfg['video']['target_fps']}fps, loudnorm)...")
             final_length = convert_one(cfg, logger, src_path, dst_path)

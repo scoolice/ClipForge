@@ -69,7 +69,10 @@ def post(cfg, clip, platform="youtube"):
     service = _get_service()
     title = clip["title"] or clip["original_filename"]
     if "#shorts" not in title.lower():
-        title = f"{title} #Shorts"
+        # YouTube titles max out at 100 characters. Shorten the title first so the
+        # " #Shorts" tag (8 characters) is never the part that gets cut off.
+        shorts_tag = " #Shorts"
+        title = title[: 100 - len(shorts_tag)].rstrip() + shorts_tag
     tags = [tag.strip() for tag in (clip.get("youtube_tags") or "").split(",") if tag.strip()]
 
     body = {

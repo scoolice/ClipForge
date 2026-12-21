@@ -5,7 +5,8 @@ Statuses: converting -> converted -> review -> queue -> posted
 
 Failures never get a status of their own. A failed clip keeps status 'review'
 with error_message set and error_stage saying which step failed ('convert',
-'analyze', 'quota', 'metadata' or 'post'), so it stays visible and fixable: on
+'analyze', 'quota', 'metadata', 'metadata_quota'
+or 'post'), so it stays visible and fixable: on
 the In Pipeline tab for processing failures, on Review for posting failures
 (see review_ready()).
 """
@@ -199,7 +200,7 @@ def counts(conn):
 # error stages that mean the clip hasn't made it all the way through processing
 # yet. A posting failure doesn't count: that clip was fully processed and needs
 # re-approving on the Review tab.
-_UNFINISHED_ERROR_STAGES = ("convert", "analyze", "quota", "metadata")
+_UNFINISHED_ERROR_STAGES = ("convert", "analyze", "quota", "metadata", "metadata_quota")
 
 
 def review_ready(clip):
@@ -238,7 +239,8 @@ def review_and_pipeline(conn):
 
 ERROR_STAGE_LABELS = {"convert": "Conversion failed", "analyze": "Analysis failed",
                       "metadata": "Caption generation failed", "post": "Posting failed",
-                      "quota": "Waiting for Gemini quota"}
+                      "quota": "Waiting for Gemini quota",
+                      "metadata_quota": "Waiting for Gemini quota (captions)"}
 
 
 # A rejected or posted clip may still carry the error it once had, but it's been

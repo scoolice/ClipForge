@@ -87,7 +87,7 @@
           <button class="btn danger" onclick="this.form.action='/review/{{ c.id }}/reject'; this.form.submit();">Reject</button>
           {% if has_video %}
           <button class="btn{{ ' warn' if stage in ('analyze', 'quota') else '' }}" onclick="this.form.action='/clip/{{ c.id }}/reanalyze'; this.form.submit();">Re-analyze</button>
-          <button class="btn{{ ' warn' if stage == 'metadata' else '' }}" onclick="this.form.action='/review/{{ c.id }}/regenerate'; this.form.submit();">Regenerate Captions</button>
+          <button class="btn{{ ' warn' if stage in ('metadata', 'metadata_quota') else '' }}" onclick="this.form.action='/review/{{ c.id }}/regenerate'; this.form.submit();">Regenerate Captions</button>
           {% endif %}
           <button class="btn{{ ' warn' if stage == 'convert' else '' }}" onclick="this.form.action='/clip/{{ c.id }}/reconvert'; this.form.submit();">Reconvert</button>
         </div>
