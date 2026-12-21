@@ -1,7 +1,7 @@
 # Clip Forge
 
 A local pipeline that watches a folder for raw gameplay clips, converts them to
-vertical 1080x1920 / 30fps / loudness-normalized 30-90s clips, sends them to Gemini
+vertical 1080x1920 / 30fps / loudness-normalized clips (15-120s by default), sends them to Gemini
 for a content/quality/copyright/profanity check, auto-generates titles/captions/
 hashtags/tags, and gives you a review dashboard before anything goes out — plus
 scheduled auto-posting to YouTube, Facebook, Instagram, TikTok, and Twitter/X.
@@ -34,6 +34,13 @@ Two ways to change settings:
   for most settings (paths, server host/port, and Discord need a restart) and keep your
   `config.yaml` comments intact.
 - **Directly**: open `config.yaml` in a text editor. Same file either way.
+
+`config.yaml` holds your own settings and is **gitignored**. The repository ships
+`config.yaml.example` instead, and Clip Forge copies it to `config.yaml` the first time it
+starts if you don't have one. (You can also copy it by hand.) The template starts in a safe
+state: `posting.dry_run: true`, every platform switched off, the Discord importer off, and no
+brand tag. If you add a new setting, add it to `config.yaml.example` too, so other
+installs get it.
 
 Key things to set before your first run:
 - `paths.inbox` — where you drop raw clips (defaults to `./data/inbox`)
@@ -79,6 +86,20 @@ that fixes it). Once a clip has passed analysis and has captions it moves to the
 title/caption/hashtags/tags, and click **Approve** (moves to Queue) or **Reject**.
 Approved clips post automatically once a day at `posting.daily_time`, or click
 **Force Post Now** to post immediately.
+
+The other tabs:
+- **Queue**: approved clips in posting order (the daily post takes the first one). Drag
+  and drop to reorder, move a clip to the top, sort by score/duration/date, filter, or
+  click **Post Now** on a single clip.
+- **Posted**: everything that went out, with links to each platform's post.
+- **Rejected**: auto-rejected and manually rejected clips. **Restore** sends one back to
+  Review.
+- **Errors**: every clip with an unresolved failure, and a link to the tab where it can be
+  fixed.
+
+**Duplicates:** each inbox file is fingerprinted, and a file identical to one already
+processed is rejected straight away (with the original's name as the reason), so the same
+clip isn't posted twice.
 
 ## 5. Connecting real posting accounts
 
@@ -214,16 +235,22 @@ skipped, which is expected since most links people post in a chat aren't clips.
 ## 7. Project layout
 
 ```
-app.py                 Flask dashboard/review/queue/settings UI
-discord_watcher.py      Optional: watches a Discord channel and auto-imports video attachments
+app.py                  Flask dashboard/review/queue/settings UI + scheduler
+discord_watcher.py      Optional: watches a Discord channel and auto-imports videos and links
 pipeline.py             CLI + orchestrator: python pipeline.py run_all | post [--force]
-stage1_convert.py       ffmpeg conversion (trim, vertical crop, fps, loudnorm)
-stage2_analyze.py       Gemini quality/copyright/profanity analysis + auto-reject
+stage1_convert.py       ffmpeg conversion (trim, vertical crop, fps, loudnorm) + duplicate detection
+stage2_analyze.py       Gemini quality/copyright/profanity analysis + auto-reject + model fallback
 stage3_metadata.py      Gemini title/caption/hashtags/tags generation
-poster/                 One module per platform + the dispatcher
+poster/                 One module per platform, the dispatcher, and storage.py (Instagram hosting)
+db.py                   SQLite clip tracking (statuses, errors, queue order)
+config.py               Loads config.yaml and .env
+config_fields.py        Field definitions for the Settings page
+activity.py, logger.py  Live "what's running" indicator and logging
 templates/, static/     Dashboard UI
-config.yaml             All settings
-data/                   inbox, converted clips, thumbnails, logs, sqlite db
+config.yaml.example     Template for config.yaml (copied on first run)
+config.yaml             Your non-secret settings (gitignored)
+.env.example            Template for API keys and tokens (copy to .env)
+data/                   inbox, converted clips, thumbnails, logs, sqlite db (gitignored)
 ```
 
 ## 8. Command line

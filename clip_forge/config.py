@@ -1,6 +1,7 @@
 """Loads config.yaml and resolves paths relative to the project root."""
 import os
 import re
+import shutil
 import logging
 import warnings
 import yaml
@@ -22,6 +23,7 @@ logging.getLogger("google_genai.models").setLevel(logging.ERROR)
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
 CONFIG_PATH = os.path.join(ROOT, "config.yaml")
+CONFIG_EXAMPLE_PATH = os.path.join(ROOT, "config.yaml.example")
 ENV_PATH = os.path.join(ROOT, ".env")
 ENV_EXAMPLE_PATH = os.path.join(ROOT, ".env.example")
 
@@ -95,7 +97,21 @@ def _strip_strings(obj):
     return obj
 
 
+def ensure_config_file():
+    """config.yaml is gitignored (it holds your own settings), so a fresh clone only
+    has config.yaml.example. Copy it into place on first run so there's always a
+    config.yaml to load and for the Settings page to edit."""
+    if not os.path.exists(CONFIG_PATH):
+        if not os.path.exists(CONFIG_EXAMPLE_PATH):
+            raise FileNotFoundError(
+                f"Neither {CONFIG_PATH} nor {CONFIG_EXAMPLE_PATH} exists - restore "
+                "config.yaml.example from the repository."
+            )
+        shutil.copyfile(CONFIG_EXAMPLE_PATH, CONFIG_PATH)
+
+
 def load_config():
+    ensure_config_file()
     with open(CONFIG_PATH, "r", encoding="utf-8") as f:
         cfg = yaml.safe_load(f)
     cfg = _strip_strings(cfg)
@@ -128,6 +144,7 @@ def load_config_roundtrip():
     yaml_rt = YAML()
     yaml_rt.preserve_quotes = True
     yaml_rt.indent(mapping=2, sequence=4, offset=2)
+    ensure_config_file()
     with open(CONFIG_PATH, "r", encoding="utf-8") as f:
         data = yaml_rt.load(f)
     return yaml_rt, data

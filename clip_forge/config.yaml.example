@@ -1,5 +1,6 @@
-# Clip Forge configuration
-# Edit paths for your machine (Windows example paths shown).
+# Clip Forge configuration - EXAMPLE / TEMPLATE
+# On first run Clip Forge copies this file to config.yaml (which is gitignored) if it
+# doesn't exist yet. Edit config.yaml (or use the dashboard's Settings page), not this file.
 
 paths:
   inbox: "./data/inbox"          # drop raw source videos here
@@ -56,7 +57,7 @@ gemini:
 metadata:
   title_max_chars: 70
   hashtag_count: 10
-  brand_tag: "#NewVisionRP"       # optional tag always appended, or "" to disable
+  brand_tag: ""                   # optional tag always appended, e.g. "#MyChannel", or "" to disable
   game_context: ""                # optional FALLBACK only - Clip Forge now detects the game
                                    # automatically per clip from the footage itself. Only set this
                                    # if every single clip you process is the same one game and you
@@ -65,12 +66,12 @@ metadata:
 
 posting:
   enabled: true
-  dry_run: false                  # IMPORTANT: keep true until real API credentials are configured & tested
+  dry_run: true                   # IMPORTANT: keep true until real API credentials are configured & tested
   daily_time: "19:00"             # 24h local time
   timezone: "America/New_York"
   accounts:
     youtube:
-      enabled: true
+      enabled: false
     facebook:
       enabled: false
     instagram:
@@ -86,9 +87,9 @@ pipeline:
   port: 5151
 
 discord:
-  enabled: true
+  enabled: false
   bot_token_env: "DISCORD_BOT_TOKEN"  # name of the env var in your .env file holding the bot token
-  channel_id: 1556142840919232592  # right-click the channel in Discord (Developer Mode on) -> Copy Channel ID
+  channel_id: 0                    # right-click the channel in Discord (Developer Mode on) -> Copy Channel ID
   allowed_extensions:
     - .mp4
     - .mov
