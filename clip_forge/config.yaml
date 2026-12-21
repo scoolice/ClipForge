@@ -9,14 +9,14 @@ paths:
   db: "./data/clipforge.db"
 
 video:
-  min_duration_seconds: 30
-  max_duration_seconds: 90
+  min_duration_seconds: 15
+  max_duration_seconds: 120
   trim_strategy: "start"          # "start" or "middle" - where to take the clip from if source is longer than max_duration
   target_width: 1080
   target_height: 1920
   target_fps: 30
   audio_loudnorm: true            # normalize audio loudness (EBU R128)
-  audio_loudnorm_i: -25           # integrated loudness target in LUFS - lower (more negative) = quieter.
+  audio_loudnorm_i: -25.0         # integrated loudness target in LUFS - lower (more negative) = quieter.
                                    # -16 = loud (Spotify/YouTube-ish), -20 = moderate, -23 = broadcast standard,
                                    # -25 (default) = quieter, keeps loud game audio from overpowering
   audio_loudnorm_tp: -2.0         # true peak ceiling in dBTP - keeps peaks from clipping, more negative = more headroom
@@ -30,7 +30,6 @@ video:
     - .mkv
     - .avi
     - .webm
-
 gemini:
   api_key_env: "GEMINI_API_KEY"   # set this environment variable with your Google AI Studio key
   model: "gemini-3.6-flash"       # update to whatever current Gemini model you have access to
@@ -49,7 +48,7 @@ gemini:
     - gemini-2.5-flash-lite
   reject_below_score: 4           # auto-reject if quality score is below this (0-10 scale)
   reject_on_music: true           # auto-reject if copyrighted music is detected
-  reject_on_risky_voice: true     # auto-reject if voice chat contains swearing/brand-risk content
+  reject_on_risky_voice: false    # auto-reject if voice chat contains swearing/brand-risk content
   request_timeout_seconds: 180
   max_retries: 3                  # retry attempts for transient errors (429/500/502/503/504) before giving up
   retry_backoff_seconds: 5.0      # base delay before the first retry, doubles each attempt (5s, 10s, 20s...)
@@ -57,7 +56,7 @@ gemini:
 metadata:
   title_max_chars: 70
   hashtag_count: 10
-  brand_tag: "#yourbrand"         # optional tag always appended, or "" to disable
+  brand_tag: "#NewVisionRP"       # optional tag always appended, or "" to disable
   game_context: ""                # optional FALLBACK only - Clip Forge now detects the game
                                    # automatically per clip from the footage itself. Only set this
                                    # if every single clip you process is the same one game and you
@@ -66,12 +65,12 @@ metadata:
 
 posting:
   enabled: true
-  dry_run: true                   # IMPORTANT: keep true until real API credentials are configured & tested
+  dry_run: false                  # IMPORTANT: keep true until real API credentials are configured & tested
   daily_time: "19:00"             # 24h local time
   timezone: "America/New_York"
   accounts:
     youtube:
-      enabled: false
+      enabled: true
     facebook:
       enabled: false
     instagram:
@@ -87,9 +86,9 @@ pipeline:
   port: 5151
 
 discord:
-  enabled: false
+  enabled: true
   bot_token_env: "DISCORD_BOT_TOKEN"  # name of the env var in your .env file holding the bot token
-  channel_id: 0                    # right-click the channel in Discord (Developer Mode on) -> Copy Channel ID
+  channel_id: 1556142840919232592  # right-click the channel in Discord (Developer Mode on) -> Copy Channel ID
   allowed_extensions:
     - .mp4
     - .mov
@@ -101,4 +100,4 @@ discord:
                                     # (YouTube, Twitter/X, Streamable, Medal.tv, Twitch clips, direct
                                     # video URLs, and hundreds of other sites via yt-dlp). Requires
                                     # `pip install yt-dlp`. Links that aren't videos are silently skipped.
-  max_link_download_mb: 200        # skip a linked video if it's larger than this many MB
+  max_link_download_mb: 350        # skip a linked video if it's larger than this many MB
