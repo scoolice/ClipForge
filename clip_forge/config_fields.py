@@ -88,25 +88,28 @@ TABS = [
 
 
 def get_nested(data, dotted_path, default=None):
-    cur = data
+    """Looks up a value by a dotted path, e.g. "video.target_fps" reads
+    data["video"]["target_fps"]. Returns default if any step is missing."""
+    current = data
     for part in dotted_path.split("."):
-        if cur is None:
+        if current is None:
             return default
         try:
-            cur = cur[part]
+            current = current[part]
         except (KeyError, TypeError):
             return default
-    return default if cur is None else cur
+    return default if current is None else current
 
 
 def set_nested(data, dotted_path, value):
+    """Sets a value by a dotted path, creating any missing sections on the way."""
     parts = dotted_path.split(".")
-    cur = data
+    current = data
     for part in parts[:-1]:
-        if part not in cur or cur[part] is None:
-            cur[part] = {}
-        cur = cur[part]
-    cur[parts[-1]] = value
+        if part not in current or current[part] is None:
+            current[part] = {}
+        current = current[part]
+    current[parts[-1]] = value
 
 
 def ensure_defaults(data):
@@ -114,7 +117,7 @@ def ensure_defaults(data):
     so the Settings page always has something sensible to display and save
     even for a config predating some of these fields.
     """
-    for path, _ftype, _tab, default in FIELDS:
+    for path, _field_type, _tab, default in FIELDS:
         if path == "video.overlay_image":
             continue  # None is a legitimate, intentional value here - never backfill it
         if get_nested(data, path) is None:
@@ -122,13 +125,17 @@ def ensure_defaults(data):
     return data
 
 
-def coerce(raw_str, ftype):
-    if ftype == "int":
+def coerce(raw_str, field_type):
+    """Converts the text typed into a Settings form field into the field's
+    real type. int() and float() raise ValueError on bad input, which the
+    caller reports back to the user."""
+    if field_type == "int":
         return int(raw_str)
-    if ftype == "float":
+    if field_type == "float":
         return float(raw_str)
-    if ftype == "list_str":
-        return [v.strip() for v in raw_str.split(",") if v.strip()]
-    if ftype == "str_or_none":
+    if field_type == "list_str":
+        # "a, b, ,c" -> ["a", "b", "c"]: split on commas and drop empty entries
+        return [item.strip() for item in raw_str.split(",") if item.strip()]
+    if field_type == "str_or_none":
         return raw_str.strip() or None
     return raw_str

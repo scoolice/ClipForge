@@ -1,7 +1,14 @@
+"""The Clip Forge web dashboard (Flask). Run it with:  python app.py
+
+It serves the Review / Queue / Settings pages, runs pipeline jobs in background
+threads when buttons are clicked, and (when started this way) schedules the
+regular pipeline run and the daily post.
+"""
 import os
 import re
-import sys
 import json
+# Imported under other names because this file has a page function called
+# queue() and uses "platform" as a word for YouTube/TikTok/etc.
 import queue as queue_mod
 import threading
 import platform as plat
@@ -17,6 +24,8 @@ from logger import get_logger, tail_log, subscribe, unsubscribe
 import pipeline
 
 app = Flask(__name__)
+# Flask signs the browser session cookie with this. A random key works, but
+# it changes on every restart, which clears every browser's session state.
 app.secret_key = os.environ.get("FLASK_SECRET_KEY") or os.urandom(24).hex()
 CFG = cfgmod.load_config()
 CONN = db.connect(CFG)
@@ -56,10 +65,14 @@ def _activity_state():
 
 
 def _in_background(fn, **kwargs):
+    """Runs fn through _exclusive on a new thread, so the web request that
+    asked for it can return straight away. kwargs go to _exclusive (e.g. label)."""
+    # daemon=True: this thread won't keep the program alive when Clip Forge exits.
     threading.Thread(target=_exclusive, args=(fn,), kwargs=kwargs, daemon=True).start()
 
 
 def _schedule_settings(cfg):
+    """The settings the scheduled jobs depend on, so a change can be detected."""
     return (cfg["pipeline"]["run_interval_minutes"], cfg["posting"]["daily_time"],
             cfg["posting"]["timezone"])
 
@@ -72,29 +85,32 @@ def _schedule_jobs():
     from apscheduler.triggers.cron import CronTrigger
     from apscheduler.triggers.interval import IntervalTrigger
 
-    interval, daily_time, tz = _schedule_settings(CFG)
-    hh, mm = daily_time.split(":")
+    interval, daily_time, timezone = _schedule_settings(CFG)
+    post_hour, post_minute = daily_time.split(":")  # "19:00" -> "19", "00"
     # the scheduled pipeline run is skipped if a manual one is already going (it's
     # doing the same work), but the daily post waits its turn so it never gets lost
     SCHEDULER.add_job(lambda: _exclusive(lambda: pipeline.run_all(CFG, CONN), wait=False,
                                          label="scheduled pipeline run"),
                       IntervalTrigger(minutes=interval), id="pipeline_run", replace_existing=True)
+    # misfire_grace_time=3600: if the computer was asleep at post time, still
+    # post when it wakes up, as long as it's within an hour.
     SCHEDULER.add_job(lambda: _exclusive(lambda: pipeline.run_post(CFG, CONN), label="daily post"),
-                      CronTrigger(hour=int(hh), minute=int(mm), timezone=tz), id="daily_post",
-                      replace_existing=True, misfire_grace_time=3600)
-    LOGGER.info(f"schedule: pipeline every {interval} min, daily post at {daily_time} {tz}")
+                      CronTrigger(hour=int(post_hour), minute=int(post_minute), timezone=timezone),
+                      id="daily_post", replace_existing=True, misfire_grace_time=3600)
+    LOGGER.info(f"schedule: pipeline every {interval} min, daily post at {daily_time} {timezone}")
 
 
 def counts_full():
-    c = db.counts(CONN)
+    """The clip counts shown on every page's tab bar."""
+    status_counts = db.counts(CONN)
     ready, in_pipeline = db.review_and_pipeline(CONN)
     return {
         "inbox": _pending_inbox_count(),
         "pipeline": len(in_pipeline),
         "review": len(ready),
-        "queue": c.get("queue", 0),
-        "posted": c.get("posted", 0),
-        "rejected": c.get("rejected", 0),
+        "queue": status_counts.get("queue", 0),
+        "posted": status_counts.get("posted", 0),
+        "rejected": status_counts.get("rejected", 0),
         "errors": db.error_count(CONN),
     }
 
@@ -108,10 +124,13 @@ def _pending_inbox_count():
     inbox_dir = CFG["paths"]["inbox"]
     if not os.path.isdir(inbox_dir):
         return 0
-    exts = tuple(e.lower() for e in CFG["video"]["allowed_extensions"])
+    allowed_extensions = tuple(extension.lower() for extension in CFG["video"]["allowed_extensions"])
     status_map = db.filename_status_map(CONN)
-    return sum(1 for fname in os.listdir(inbox_dir)
-               if fname.lower().endswith(exts) and fname not in status_map)
+    pending_count = 0
+    for filename in os.listdir(inbox_dir):
+        if filename.lower().endswith(allowed_extensions) and filename not in status_map:
+            pending_count += 1
+    return pending_count
 
 
 @app.route("/")
@@ -130,8 +149,12 @@ def api_stream():
     logged, plus a counts snapshot whenever the counts change. Used by the
     dashboard for real-time updates instead of polling.
     """
-    def gen():
-        q = subscribe()
+    # Each event is a line "data: <json>" followed by a blank line; that's the
+    # Server-Sent Events format the browser's EventSource understands.
+    # This is a generator: every "yield" sends one event to the browser right away,
+    # and the loop keeps running for as long as the page stays open.
+    def generate_events():
+        log_lines = subscribe()
         try:
             # prime the client with what's already on screen worth of history + current counts
             yield f"data: {json.dumps({'type': 'counts', 'counts': counts_full()})}\n\n"
@@ -141,25 +164,27 @@ def api_stream():
             last_counts = None
             last_activity = None
             while True:
+                # Wait up to 5 seconds for a new log line, then check whether the
+                # counts or activity changed either way.
                 try:
-                    line = q.get(timeout=5)
+                    line = log_lines.get(timeout=5)
                     yield f"data: {json.dumps({'type': 'log', 'line': line})}\n\n"
                 except queue_mod.Empty:
                     pass
-                c = counts_full()
-                if c != last_counts:
-                    last_counts = c
-                    yield f"data: {json.dumps({'type': 'counts', 'counts': c})}\n\n"
-                a = _activity_state()
-                if a != last_activity:
-                    last_activity = a
-                    yield f"data: {json.dumps({'type': 'activity', 'activity': a})}\n\n"
+                current_counts = counts_full()
+                if current_counts != last_counts:
+                    last_counts = current_counts
+                    yield f"data: {json.dumps({'type': 'counts', 'counts': current_counts})}\n\n"
+                current_activity = _activity_state()
+                if current_activity != last_activity:
+                    last_activity = current_activity
+                    yield f"data: {json.dumps({'type': 'activity', 'activity': current_activity})}\n\n"
         except GeneratorExit:
-            pass
+            pass  # the browser closed the page
         finally:
-            unsubscribe(q)
+            unsubscribe(log_lines)
 
-    return Response(gen(), mimetype="text/event-stream",
+    return Response(generate_events(), mimetype="text/event-stream",
                      headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
 
 
@@ -186,8 +211,8 @@ def api_open_inbox():
         else:
             os.system(f'xdg-open "{path}"')
         return jsonify({"ok": True})
-    except Exception as e:  # noqa: BLE001
-        return jsonify({"ok": False, "error": str(e)}), 500
+    except Exception as error:  # noqa: BLE001
+        return jsonify({"ok": False, "error": str(error)}), 500
 
 
 @app.route("/clip/<clip_id>/reconvert", methods=["POST"])
@@ -225,8 +250,8 @@ def _back(default="review"):
 @app.route("/review")
 def review():
     clips, in_pipeline = db.review_and_pipeline(CONN)
-    for c in clips:
-        c["flags"] = db.flags(c)
+    for clip in clips:
+        clip["flags"] = db.flags(clip)
     return render_template("review.html", clips=clips, pipeline_count=len(in_pipeline),
                             counts=counts_full(), title_max=CFG["metadata"]["title_max_chars"])
 
@@ -234,8 +259,8 @@ def review():
 @app.route("/pipeline")
 def in_pipeline():
     _, clips = db.review_and_pipeline(CONN)
-    for c in clips:
-        c["flags"] = db.flags(c)
+    for clip in clips:
+        clip["flags"] = db.flags(clip)
     return render_template("pipeline.html", clips=clips, counts=counts_full(),
                             title_max=CFG["metadata"]["title_max_chars"])
 
@@ -246,7 +271,7 @@ def _review_form_updates(clip):
     section was included - for correcting the AI when it gets something wrong.
     """
     form = request.form
-    updates = {k: form.get(k, "") for k in ("title", "caption", "hashtags", "youtube_tags")}
+    updates = {field: form.get(field, "") for field in ("title", "caption", "hashtags", "youtube_tags")}
     if not form.get("ai_fields"):
         return updates
 
@@ -257,9 +282,11 @@ def _review_form_updates(clip):
         updates["score"] = None
     else:
         try:
+            # Round to a whole number and keep it within 0-10.
             updates["score"] = max(0, min(10, round(float(score))))
         except ValueError:
             flash(f"Score {score!r} isn't a number, so it was left at {clip.get('score')}.", "error")
+    # A checkbox is only sent with the form when it's ticked.
     flags = db.flags(clip)
     flags.update(music="flag_music" in form, voice="flag_voice" in form,
                  dark_footage="flag_dark" in form)
@@ -289,8 +316,10 @@ def review_approve(clip_id):
     clip = db.get_clip(CONN, clip_id)
     if not clip:
         return _back()
-    if clip.get("error_stage") == "convert" or not clip.get("converted_path") \
-            or not os.path.exists(clip["converted_path"]):
+    has_playable_video = (clip.get("error_stage") != "convert"
+                          and bool(clip.get("converted_path"))
+                          and os.path.exists(clip["converted_path"]))
+    if not has_playable_video:
         LOGGER.warning(f"{clip_id}: can't approve - it has no playable converted video yet, "
                        "Reconvert it first")
         return _back()
@@ -340,6 +369,7 @@ QUEUE_SORTS = {
 
 
 def _float_arg(name):
+    """A number from the page address (?name=...), or None if missing or not a number."""
     try:
         return float(request.args[name])
     except (KeyError, ValueError):
@@ -356,37 +386,53 @@ def _queue_filters():
     }
 
 
-def _matches(clip, f):
-    score, dur = clip.get("score") or 0, clip.get("duration_seconds") or 0
-    day = (clip.get("approved_at") or "")[:10]
-    return not ((f["score_min"] is not None and score < f["score_min"])
-                or (f["score_max"] is not None and score > f["score_max"])
-                or (f["dur_min"] is not None and dur < f["dur_min"])
-                or (f["dur_max"] is not None and dur > f["dur_max"])
-                or (f["approved_from"] and day < f["approved_from"])
-                or (f["approved_to"] and day > f["approved_to"]))
+def _matches(clip, filters):
+    """True if the clip passes every filter that's set (see _queue_filters)."""
+    score = clip.get("score") or 0
+    duration = clip.get("duration_seconds") or 0
+    # approved_at looks like "2026-12-20T19:00:00"; the first 10 characters are the
+    # date, and dates in this format compare correctly as plain text.
+    approved_day = (clip.get("approved_at") or "")[:10]
+
+    if filters["score_min"] is not None and score < filters["score_min"]:
+        return False
+    if filters["score_max"] is not None and score > filters["score_max"]:
+        return False
+    if filters["dur_min"] is not None and duration < filters["dur_min"]:
+        return False
+    if filters["dur_max"] is not None and duration > filters["dur_max"]:
+        return False
+    if filters["approved_from"] and approved_day < filters["approved_from"]:
+        return False
+    if filters["approved_to"] and approved_day > filters["approved_to"]:
+        return False
+    return True
 
 
 @app.route("/queue")
 def queue():
     import poster
     all_clips = db.list_queue(CONN)  # posting order - the daily post takes the first
-    for pos, c in enumerate(all_clips, start=1):
-        c["position"] = pos
+    for position, clip in enumerate(all_clips, start=1):
+        clip["position"] = position
     filters = _queue_filters()
-    clips = [c for c in all_clips if _matches(c, filters)]
+    clips = [clip for clip in all_clips if _matches(clip, filters)]
+    is_filtered = any(value is not None for value in filters.values())
+    sort_labels = {sort_id: sort[0] for sort_id, sort in QUEUE_SORTS.items()}
+    enabled_platforms = [platform for platform in poster.setup_status(CFG) if platform["enabled"]]
     return render_template("queue.html", clips=clips, total=len(all_clips), filters=filters,
-                            filtered=any(v is not None for v in filters.values()),
-                            sorts={k: v[0] for k, v in QUEUE_SORTS.items()}, counts=counts_full(),
-                            platforms=[p for p in poster.setup_status(CFG) if p["enabled"]],
+                            filtered=is_filtered,
+                            sorts=sort_labels, counts=counts_full(),
+                            platforms=enabled_platforms,
                             dry_run=CFG["posting"].get("dry_run", True))
 
 
 @app.route("/queue/reorder", methods=["POST"])
 def queue_reorder():
     """Saves a drag-and-drop or arrow-button reorder from the Queue page."""
+    # silent=True returns None instead of raising if the body isn't valid JSON.
     ids = (request.get_json(silent=True) or {}).get("ids") or []
-    db.reorder_queue(CONN, [str(i) for i in ids])
+    db.reorder_queue(CONN, [str(clip_id) for clip_id in ids])
     return jsonify({"ok": True})
 
 
@@ -403,9 +449,9 @@ def queue_move_top(clip_id):
 def queue_sort():
     sort = QUEUE_SORTS.get(request.form.get("by", ""))
     if sort:
-        label, key, reverse = sort
-        clips = sorted(db.list_queue(CONN), key=key, reverse=reverse)
-        db.reorder_queue(CONN, [c["id"] for c in clips])
+        label, sort_key, highest_first = sort
+        clips = sorted(db.list_queue(CONN), key=sort_key, reverse=highest_first)
+        db.reorder_queue(CONN, [clip["id"] for clip in clips])
         LOGGER.info(f"queue sorted: {label.lower()}")
     return redirect(request.referrer or url_for("queue"))
 
@@ -448,8 +494,8 @@ def rejected_restore(clip_id):
 @app.route("/posted")
 def posted():
     clips = db.list_by_status(CONN, "posted", order="posted_at DESC")
-    for c in clips:
-        c["platforms"] = db.platforms(c)
+    for clip in clips:
+        clip["platforms"] = db.platforms(clip)
     return render_template("posted.html", clips=clips, counts=counts_full())
 
 
@@ -465,8 +511,8 @@ def _error_location(clip):
 @app.route("/errors")
 def errors():
     clips = db.open_errors(CONN)
-    for c in clips:
-        c["where"], c["where_url"] = _error_location(c)
+    for clip in clips:
+        clip["where"], clip["where_url"] = _error_location(clip)
     return render_template("errors.html", clips=clips, counts=counts_full())
 
 
@@ -477,12 +523,13 @@ def _log_open_errors():
     if not clips:
         return
     LOGGER.warning(f"{len(clips)} clip(s) have an unresolved error (see the Errors page):")
-    for c in clips:
-        label = db.ERROR_STAGE_LABELS.get(c["error_stage"], "Failed")
-        LOGGER.error(f"{c['id']} ({c['original_filename']}): {label} - {c['error_message']}")
+    for clip in clips:
+        label = db.ERROR_STAGE_LABELS.get(clip["error_stage"], "Failed")
+        LOGGER.error(f"{clip['id']} ({clip['original_filename']}): {label} - {clip['error_message']}")
 
 
 def _gemini_key_env():
+    """The name of the environment variable that holds the Gemini API key."""
     return CFG["gemini"].get("api_key_env") or "GEMINI_API_KEY"
 
 
@@ -490,6 +537,8 @@ def _gemini_key_missing():
     return cfgmod.env_value(_gemini_key_env()) is None
 
 
+# A context processor's dict is added to every template, so base.html can
+# show the missing-key banner on every page.
 @app.context_processor
 def _inject_setup_state():
     return {"gemini_key_missing": _gemini_key_missing(), "stage_labels": db.ERROR_STAGE_LABELS}
@@ -518,22 +567,24 @@ def _reanalyze_failed_clips():
     """
     import stage2_analyze
     import stage3_metadata
-    failed = [c["id"] for c in db.list_by_status(CONN, "review", order="created_at ASC")
-              if c.get("error_stage") == "analyze"]
+    review_clips = db.list_by_status(CONN, "review", order="created_at ASC")
+    failed = [clip["id"] for clip in review_clips if clip.get("error_stage") == "analyze"]
     if not failed:
         return
     LOGGER.info(f"re-analyzing {len(failed)} clip(s) that failed analysis before the key was set")
-    for n, clip_id in enumerate(failed, 1):
-        activity.step(f"re-analyzing clip {n} of {len(failed)}")
+    for clip_number, clip_id in enumerate(failed, 1):
+        activity.step(f"re-analyzing clip {clip_number} of {len(failed)}")
         stage2_analyze.reanalyze_clip(CFG, CONN, clip_id)
     stage3_metadata.run(CFG, CONN)
 
 
 @app.route("/setup", methods=["GET"])
 def setup():
-    current = cfgmod.env_value(_gemini_key_env())
+    current_key = cfgmod.env_value(_gemini_key_env())
+    # Show only the last 4 characters, so the key itself never appears on screen.
+    current_hint = f"…{current_key[-4:]}" if current_key else None
     return render_template("setup.html", counts=counts_full(), key_env=_gemini_key_env(),
-                            current_hint=f"…{current[-4:]}" if current else None)
+                            current_hint=current_hint)
 
 
 @app.route("/setup", methods=["POST"])
@@ -544,15 +595,18 @@ def setup_save():
         session["setup_skipped"] = True
         return redirect(url_for("dashboard"))
 
+    # Also strip quotes, in case the key was pasted as "abc123".
     key = (request.form.get("api_key") or "").strip().strip('"').strip("'")
     if not key:
         flash("Paste your Gemini API key first.", "error")
         return redirect(url_for("setup"))
-    if re.search(r"\s|#", key):
+    if re.search(r"\s|#", key):  # any whitespace character, or a "#"
         flash("That doesn't look like an API key - it contains spaces or a '#'. "
               "Copy just the key itself from Google AI Studio.", "error")
         return redirect(url_for("setup"))
 
+    # ok is True (accepted), False (rejected) or None (couldn't check), so
+    # "is False" is used to tell rejected apart from couldn't-check.
     ok, detail = stage2_analyze.check_api_key(key)
     if ok is False:
         flash(f"Google rejected that key, so it wasn't saved: {detail}", "error")
@@ -560,8 +614,8 @@ def setup_save():
 
     try:
         cfgmod.save_env_var(_gemini_key_env(), key)
-    except OSError as e:
-        flash(f"Couldn't write {cfgmod.ENV_PATH}: {e}", "error")
+    except OSError as error:
+        flash(f"Couldn't write {cfgmod.ENV_PATH}: {error}", "error")
         return redirect(url_for("setup"))
     session.pop("setup_skipped", None)
     LOGGER.info(f"Gemini API key saved to .env via the setup page "
@@ -583,13 +637,15 @@ def settings():
     try:
         _, raw = cfgmod.load_config_roundtrip()
         config_fields.ensure_defaults(raw)
-    except Exception as e:  # noqa: BLE001
+    except Exception as error:  # noqa: BLE001
         raw = {}
-        flash(f"Could not read config.yaml from disk: {e}", "error")
+        flash(f"Could not read config.yaml from disk: {error}", "error")
     cfgmod.reload_env()  # so credentials just added to .env show as found
     from poster import tiktok
     tiktok_auth_url = None
     if tiktok.can_connect():
+        # Keep one state value per browser session, so the sign-in link stays the
+        # same across page reloads and the pasted-back address still matches it.
         session.setdefault("tiktok_state", tiktok.new_state())
         tiktok_auth_url = tiktok.authorize_url(session["tiktok_state"])
     return render_template("settings.html", raw=raw, counts=counts_full(),
@@ -599,10 +655,11 @@ def settings():
 
 
 def _discord_setup():
-    import importlib.util
+    """What Settings -> Discord shows: the bot's status and a setup checklist."""
+    import importlib.util  # find_spec() checks whether a library is installed without importing it
     import discord_watcher
-    dcfg = CFG.get("discord") or {}
-    token = cfgmod.env_value(dcfg.get("bot_token_env") or "DISCORD_BOT_TOKEN")
+    discord_settings = CFG.get("discord") or {}
+    token = cfgmod.env_value(discord_settings.get("bot_token_env") or "DISCORD_BOT_TOKEN")
     return {
         "status": discord_watcher.status(),
         "token_hint": f"…{token[-4:]}" if token else None,
@@ -610,7 +667,8 @@ def _discord_setup():
             {"label": "discord.py installed", "present": importlib.util.find_spec("discord") is not None,
              "required": True, "note": "run.bat installs it"},
             {"label": "Bot token saved", "present": bool(token), "required": True, "note": ""},
-            {"label": "Channel ID set", "present": bool(dcfg.get("channel_id")), "required": True, "note": ""},
+            {"label": "Channel ID set", "present": bool(discord_settings.get("channel_id")), "required": True,
+             "note": ""},
             {"label": "yt-dlp installed", "present": importlib.util.find_spec("yt_dlp") is not None,
              "required": False, "note": "only needed to download videos from links"},
         ],
@@ -619,35 +677,38 @@ def _discord_setup():
 
 @app.route("/settings/save", methods=["POST"])
 def settings_save():
-    global CFG
+    """Validates the whole Settings form, then saves config.yaml and any
+    credentials to .env. Nothing is saved unless every field is valid."""
+    global CFG  # this function replaces the module-level CFG with the reloaded config
     from stage2_analyze import validate_model_name
 
     errors = []
     updates = {}  # path -> parsed value, only committed if everything validates
 
-    for path, ftype, _tab, _default in config_fields.FIELDS:
+    for path, field_type, _tab, _default in config_fields.FIELDS:
         if path in config_fields.HIDDEN:
             continue  # not on the page - keep whatever config.yaml has
-        if ftype == "bool":
+        if field_type == "bool":
+            # an unticked checkbox isn't sent at all, so "present" means ticked
             updates[path] = path in request.form
             continue
-        raw_val = request.form.get(path, "")
+        raw_value = request.form.get(path, "")
         try:
-            updates[path] = config_fields.coerce(raw_val, ftype)
+            updates[path] = config_fields.coerce(raw_value, field_type)
         except ValueError:
-            errors.append(f"'{path}': {raw_val!r} is not a valid number")
+            errors.append(f"'{path}': {raw_value!r} is not a valid number")
 
     # extra validation beyond basic type parsing, for fields with known real-world constraints
     if not errors:
         try:
             validate_model_name(updates["gemini.model"])
-        except RuntimeError as e:
-            errors.append(str(e))
-        for m in updates["gemini.fallback_models"]:
+        except RuntimeError as error:
+            errors.append(str(error))
+        for model in updates["gemini.fallback_models"]:
             try:
-                validate_model_name(m)
-            except RuntimeError as e:
-                errors.append(f"Fallback model: {e}")
+                validate_model_name(model)
+            except RuntimeError as error:
+                errors.append(f"Fallback model: {error}")
         if updates["video.trim_strategy"] not in ("start", "middle"):
             errors.append("Trim strategy must be 'start' or 'middle'")
         if updates["video.overlay_position"] not in ("top-left", "top-right", "bottom-left", "bottom-right"):
@@ -656,6 +717,7 @@ def settings_save():
             errors.append("Server port must be between 1 and 65535")
         if updates["pipeline.run_interval_minutes"] < 1:
             errors.append("Auto-run interval must be at least 1 minute")
+        # Hours 0-19 (with or without a leading 0) or 20-23, a colon, then minutes 00-59.
         if not re.fullmatch(r"([01]?\d|2[0-3]):[0-5]\d", updates["posting.daily_time"]):
             errors.append(f"Daily post time {updates['posting.daily_time']!r} must be 24h HH:MM, e.g. '19:00'")
         try:
@@ -683,24 +745,25 @@ def settings_save():
                 token_note = f"Discord token saved - it belongs to the bot \"{detail}\"."
 
     # platform credentials typed into Settings -> Posting -> <platform> (saved to .env)
-    cred_updates, cred_errors = _platform_credential_updates()
-    errors += cred_errors
-    youtube_file, yt_error = _uploaded_youtube_client_file()
-    if yt_error:
-        errors.append(yt_error)
+    credential_updates, credential_errors = _platform_credential_updates()
+    errors += credential_errors
+    youtube_file, youtube_error = _uploaded_youtube_client_file()
+    if youtube_error:
+        errors.append(youtube_error)
 
     if errors:
-        for e in errors:
-            flash(e, "error")
+        for error in errors:
+            flash(error, "error")
         return redirect(url_for("settings"))
 
+    # The lock stops two Settings saves at once from mixing their changes.
     with _config_write_lock:
         try:
             if os.path.exists(cfgmod.CONFIG_PATH):
-                with open(cfgmod.CONFIG_PATH, "r", encoding="utf-8") as f:
-                    backup = f.read()
-                with open(cfgmod.CONFIG_PATH + ".bak", "w", encoding="utf-8", newline="") as f:
-                    f.write(backup)
+                with open(cfgmod.CONFIG_PATH, "r", encoding="utf-8") as config_file:
+                    backup = config_file.read()
+                with open(cfgmod.CONFIG_PATH + ".bak", "w", encoding="utf-8", newline="") as backup_file:
+                    backup_file.write(backup)
         except Exception:  # noqa: BLE001
             pass  # backup is best-effort, don't block the real save over it
 
@@ -709,17 +772,19 @@ def settings_save():
             for path, value in updates.items():
                 config_fields.set_nested(data, path, value)
             cfgmod.save_config_roundtrip(yaml_rt, data)
+            # Remember the old values so we can tell afterwards what changed.
             old_schedule = _schedule_settings(CFG)
-            old_discord = {k: (CFG.get("discord") or {}).get(k) for k in ("enabled", "channel_id")}
+            old_discord_settings = CFG.get("discord") or {}
+            old_discord = {setting: old_discord_settings.get(setting) for setting in ("enabled", "channel_id")}
             CFG = cfgmod.load_config()
             if discord_token:
                 cfgmod.save_env_var(CFG["discord"].get("bot_token_env") or "DISCORD_BOT_TOKEN", discord_token)
-            for var, value in cred_updates.items():
+            for var, value in credential_updates.items():
                 cfgmod.save_env_var(var, value)
             if youtube_file is not None:
                 _save_youtube_client_file(youtube_file)
-        except Exception as e:  # noqa: BLE001
-            flash(f"Failed to save or reload config.yaml: {e}", "error")
+        except Exception as error:  # noqa: BLE001
+            flash(f"Failed to save or reload config.yaml: {error}", "error")
             return redirect(url_for("settings"))
 
     LOGGER.info("config.yaml updated via the dashboard Settings page")
@@ -727,8 +792,8 @@ def settings_save():
     if SCHEDULER is not None and _schedule_settings(CFG) != old_schedule:
         try:
             _schedule_jobs()
-        except Exception as e:  # noqa: BLE001
-            flash(f"Settings saved, but the schedule couldn't be updated ({e}) - restart Clip Forge "
+        except Exception as error:  # noqa: BLE001
+            flash(f"Settings saved, but the schedule couldn't be updated ({error}) - restart Clip Forge "
                   "to apply the new interval/post time.", "error")
     if token_note:
         flash(token_note, "success")
@@ -746,13 +811,15 @@ def _platform_credential_updates():
     allowed = poster.credential_vars()
     updates, errors = {}, []
     for key in request.form:
+        # Credential inputs are named "cred__<ENV VAR NAME>", e.g. "cred__META_PAGE_ID".
         if not key.startswith("cred__"):
             continue
         var = key[len("cred__"):]
         if var not in allowed:
             continue  # only the platform pages' own values can be written
         # a value can appear on two pages (Meta's Page token): use the first one filled in
-        value = next((v.strip() for v in request.form.getlist(key) if v.strip()), "")
+        filled_in_values = [box.strip() for box in request.form.getlist(key) if box.strip()]
+        value = filled_in_values[0] if filled_in_values else ""
         secret = allowed[var]
         current = (os.environ.get(var) or "").strip()
         if secret and not value:
@@ -768,10 +835,10 @@ def _platform_credential_updates():
 
 def _uploaded_youtube_client_file():
     """The YouTube OAuth client JSON from the file picker -> (bytes or None, error or None)."""
-    f = request.files.get("youtube_client_secret")
-    if not f or not f.filename:
+    uploaded_file = request.files.get("youtube_client_secret")
+    if not uploaded_file or not uploaded_file.filename:
         return None, None
-    data = f.read()
+    data = uploaded_file.read()
     try:
         parsed = json.loads(data)
     except ValueError:
@@ -802,8 +869,9 @@ def settings_youtube_connect():
         try:
             youtube.connect()
             LOGGER.info("YouTube channel connected")
-        except Exception as e:  # noqa: BLE001
-            LOGGER.error(f"YouTube connect failed - {e}")
+        except Exception as error:  # noqa: BLE001
+            LOGGER.error(f"YouTube connect failed - {error}")
+    # The sign-in waits for the user in a browser, so it runs on its own thread.
     threading.Thread(target=_connect, daemon=True, name="youtube-connect").start()
     flash("A Google sign-in window is opening on this PC. Sign in to your channel and allow access, "
           "then reload this page - it should say Channel connected.", "success")
@@ -825,9 +893,9 @@ def settings_tiktok_connect():
     from poster import tiktok
     try:
         tiktok.finish_connect(request.form.get("tiktok_redirect_result"), session.get("tiktok_state"))
-    except Exception as e:  # noqa: BLE001
-        flash(f"Couldn't connect TikTok: {e}", "error")
-    else:
+    except Exception as error:  # noqa: BLE001
+        flash(f"Couldn't connect TikTok: {error}", "error")
+    else:  # runs only if no exception was raised
         session.pop("tiktok_state", None)
         LOGGER.info("TikTok connected via Settings")
         flash("TikTok connected - Clip Forge will renew the sign-in automatically before each post.", "success")
@@ -839,9 +907,9 @@ def _apply_discord_change(old, token_changed):
     that's already connected can't switch token/channel or stop on the fly, so
     those changes ask for a restart."""
     import discord_watcher
-    dcfg = CFG.get("discord") or {}
-    changed = token_changed or dcfg.get("channel_id") != old.get("channel_id")
-    if dcfg.get("enabled"):
+    discord_settings = CFG.get("discord") or {}
+    changed = token_changed or discord_settings.get("channel_id") != old.get("channel_id")
+    if discord_settings.get("enabled"):
         if not discord_watcher.is_running():
             discord_watcher.start_discord_watcher(CFG)
         elif changed:
@@ -853,14 +921,16 @@ def _apply_discord_change(old, token_changed):
         discord_watcher.start_discord_watcher(CFG)  # just records the "off" status
 
 
-@app.route("/media/converted/<path:fname>")
-def media_converted(fname):
-    return send_from_directory(CFG["paths"]["converted"], fname)
+# send_from_directory() only serves files inside the given folder, so a crafted
+# address can't reach files elsewhere on the computer.
+@app.route("/media/converted/<path:filename>")
+def media_converted(filename):
+    return send_from_directory(CFG["paths"]["converted"], filename)
 
 
-@app.route("/media/thumb/<path:fname>")
-def media_thumb(fname):
-    return send_from_directory(CFG["paths"]["thumbnails"], fname)
+@app.route("/media/thumb/<path:filename>")
+def media_thumb(filename):
+    return send_from_directory(CFG["paths"]["thumbnails"], filename)
 
 
 if __name__ == "__main__":

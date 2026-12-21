@@ -15,25 +15,28 @@ import requests
 
 from poster import storage
 
-GRAPH = "https://graph.facebook.com/v20.0"
+GRAPH = "https://graph.facebook.com/v20.0"  # base address of Meta's Graph API
 
 
 def _post_facebook(clip, page_id, token):
+    """Uploads the video file straight to the Facebook Page."""
     caption = f"{clip.get('title', '')}\n{clip.get('caption', '')}\n{clip.get('hashtags', '')}"
-    with open(clip["converted_path"], "rb") as f:
-        resp = requests.post(
+    with open(clip["converted_path"], "rb") as video_file:
+        response = requests.post(
             f"{GRAPH}/{page_id}/videos",
             data={"description": caption, "access_token": token},
-            files={"source": f},
+            files={"source": video_file},
             timeout=300,
         )
-    data = resp.json()
-    if "id" in data:
-        return True, f"https://facebook.com/{data['id']}"
-    return False, str(data)
+    response_data = response.json()
+    if "id" in response_data:
+        return True, f"https://facebook.com/{response_data['id']}"
+    return False, str(response_data)
 
 
 def _post_instagram(clip, ig_user_id, token, public_video_url):
+    """Publishes a Reel in three steps: create a media "container" pointing at
+    the video's URL, wait for Instagram to download and process it, then publish."""
     caption = f"{clip.get('title', '')}\n{clip.get('caption', '')}\n{clip.get('hashtags', '')}"
     create = requests.post(
         f"{GRAPH}/{ig_user_id}/media",
@@ -45,7 +48,9 @@ def _post_instagram(clip, ig_user_id, token, public_video_url):
         return False, str(create)
     container_id = create["id"]
 
-    # Instagram downloads and processes the video in the background
+    # Instagram downloads and processes the video in the background.
+    # Check every 5 seconds, up to 60 times (5 minutes). The "else" on this for
+    # loop runs only if the loop finished without hitting "break".
     for _ in range(60):
         status = requests.get(
             f"{GRAPH}/{container_id}", params={"fields": "status_code,status", "access_token": token},
@@ -97,7 +102,7 @@ def post(cfg, clip, platform="facebook"):
         if not ig_user_id:
             return False, "missing META_IG_USER_ID - add it under Settings -> Posting -> Instagram"
         if storage.configured():
-            key = f"clip-forge/{os.path.basename(clip['converted_path'])}"
+            key = f"clip-forge/{os.path.basename(clip['converted_path'])}"  # the file's name in the bucket
             url, delete = storage.upload_temporary(clip["converted_path"], key)
             try:
                 return _post_instagram(clip, ig_user_id, token, url)

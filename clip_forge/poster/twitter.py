@@ -12,6 +12,7 @@ import os
 
 
 def post(cfg, clip, platform="twitter"):
+    """Uploads the clip as a tweet. Returns (ok, tweet URL or error message)."""
     import tweepy
 
     api_key = os.environ.get("TWITTER_API_KEY")
@@ -29,7 +30,8 @@ def post(cfg, clip, platform="twitter"):
     )
 
     media = api_v1.media_upload(filename=clip["converted_path"], media_category="tweet_video")
+    # Title on the first line, hashtags on the second, cut to the 280-character tweet limit.
     text = f"{clip.get('title', '')}\n{clip.get('hashtags', '')}".strip()[:280]
-    resp = client_v2.create_tweet(text=text, media_ids=[media.media_id])
-    tweet_id = resp.data.get("id")
+    response = client_v2.create_tweet(text=text, media_ids=[media.media_id])
+    tweet_id = response.data.get("id")
     return True, f"https://twitter.com/i/web/status/{tweet_id}"

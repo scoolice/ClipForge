@@ -41,10 +41,10 @@ def reload_env():
     """Re-reads .env into this process, so values added or changed by hand (e.g.
     platform credentials) take effect without restarting Clip Forge."""
     try:
-        from dotenv import load_dotenv as _load
+        from dotenv import load_dotenv
     except ImportError:
         return
-    _load(ENV_PATH, override=True)
+    load_dotenv(ENV_PATH, override=True)
 
 
 def save_env_var(name, value):
@@ -58,25 +58,31 @@ def save_env_var(name, value):
         with open(source, "r", encoding="utf-8") as f:
             lines = f.read().splitlines()
 
-    assignment = re.compile(rf"^\s*(export\s+)?{re.escape(name)}\s*=")
+    # Matches a line that assigns NAME, e.g. "NAME=..." or "export NAME = ...":
+    # optional leading spaces, an optional "export ", the name, then "=".
+    # re.escape() makes any special characters in the name match literally.
+    assignment_pattern = re.compile(rf"^\s*(export\s+)?{re.escape(name)}\s*=")
     new_line = f"{name}={value}"
-    out, replaced = [], False
+    output_lines = []
+    already_replaced = False
     for line in lines:
-        if assignment.match(line):
-            if not replaced:
-                out.append(new_line)
-                replaced = True
+        if assignment_pattern.match(line):
+            if not already_replaced:
+                output_lines.append(new_line)
+                already_replaced = True
             continue  # drop any duplicate assignments so there's no ambiguity
-        out.append(line)
-    if not replaced:
-        out.append(new_line)
+        output_lines.append(line)
+    if not already_replaced:
+        output_lines.append(new_line)
 
     with open(ENV_PATH, "w", encoding="utf-8", newline="\n") as f:
-        f.write("\n".join(out) + "\n")
+        f.write("\n".join(output_lines) + "\n")
     os.environ[name] = value
 
 
-def _abs(path):
+def _absolute_path(path):
+    """Turns a path from config.yaml into an absolute one. Relative paths are
+    taken relative to the project folder, not wherever Clip Forge was started."""
     if path is None:
         return None
     return path if os.path.isabs(path) else os.path.normpath(os.path.join(ROOT, path))
@@ -91,9 +97,9 @@ def _strip_strings(obj):
     if isinstance(obj, str):
         return obj.strip()
     if isinstance(obj, dict):
-        return {k: _strip_strings(v) for k, v in obj.items()}
+        return {key: _strip_strings(value) for key, value in obj.items()}
     if isinstance(obj, list):
-        return [_strip_strings(v) for v in obj]
+        return [_strip_strings(item) for item in obj]
     return obj
 
 
@@ -111,19 +117,21 @@ def ensure_config_file():
 
 
 def load_config():
+    """Loads config.yaml as a plain dict, with every path made absolute and
+    every folder it names created if it doesn't exist yet."""
     ensure_config_file()
     with open(CONFIG_PATH, "r", encoding="utf-8") as f:
         cfg = yaml.safe_load(f)
     cfg = _strip_strings(cfg)
 
     for key in ("inbox", "converted", "thumbnails", "logs"):
-        cfg["paths"][key] = _abs(cfg["paths"][key])
+        cfg["paths"][key] = _absolute_path(cfg["paths"][key])
         os.makedirs(cfg["paths"][key], exist_ok=True)
-    cfg["paths"]["db"] = _abs(cfg["paths"]["db"])
+    cfg["paths"]["db"] = _absolute_path(cfg["paths"]["db"])
     os.makedirs(os.path.dirname(cfg["paths"]["db"]), exist_ok=True)
 
     if cfg["video"].get("overlay_image"):
-        cfg["video"]["overlay_image"] = _abs(cfg["video"]["overlay_image"])
+        cfg["video"]["overlay_image"] = _absolute_path(cfg["video"]["overlay_image"])
 
     return cfg
 

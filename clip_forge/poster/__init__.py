@@ -20,7 +20,7 @@ import activity
 import db
 from logger import get_logger
 
-_HERE = os.path.dirname(os.path.abspath(__file__))
+_HERE = os.path.dirname(os.path.abspath(__file__))  # the poster/ folder
 
 # What each platform needs before it can post, driving its Settings -> Posting
 # page: one input box per value (saved to .env), a checklist, and whether it's
@@ -73,17 +73,20 @@ PLATFORM_SETUP = {
 
 def credential_vars():
     """Every env var the platform pages are allowed to write, -> whether it's secret."""
-    out = {}
+    is_secret_by_var = {}
     for spec in PLATFORM_SETUP.values():
-        values = list(spec.get("fields", []))
-        for _title, choice in (spec.get("options") or {}).get("choices", []):
-            values += choice
-        for var, _label, secret, _required in values:
-            out[var] = out.get(var, False) or secret
-    return out
+        all_fields = list(spec.get("fields", []))
+        for _title, choice_fields in (spec.get("options") or {}).get("choices", []):
+            all_fields += choice_fields
+        for var, _label, secret, _required in all_fields:
+            # A var listed by two platforms counts as secret if either says so.
+            is_secret_by_var[var] = is_secret_by_var.get(var, False) or secret
+    return is_secret_by_var
 
 
 def _value_status(var, label, secret, required):
+    """What the Settings page shows for one credential: whether it's set and,
+    for secrets, only the last 4 characters."""
     value = (os.environ.get(var) or "").strip()
     if not value:
         shown = ""
@@ -99,28 +102,35 @@ def setup_status(cfg):
     """[{id, label, enabled, ready, fields, options, files}] for every platform,
     in display order. Never includes secret values - only their last 4 chars."""
     accounts = cfg["posting"].get("accounts") or {}
-    out = []
-    for pid, spec in PLATFORM_SETUP.items():
-        values = [_value_status(*v) for v in spec.get("fields", [])]
-        files = [{"name": f"poster/{fname}", "note": note, "required": required,
-                  "present": os.path.exists(os.path.join(_HERE, fname))}
-                 for fname, note, required in spec.get("files", [])]
+    statuses = []
+    for platform_id, spec in PLATFORM_SETUP.items():
+        # *field unpacks the (var, label, secret, required) tuple into four arguments.
+        field_statuses = [_value_status(*field) for field in spec.get("fields", [])]
+
+        files = []
+        for filename, note, required in spec.get("files", []):
+            files.append({"name": f"poster/{filename}", "note": note, "required": required,
+                          "present": os.path.exists(os.path.join(_HERE, filename))})
+
         options = None
-        options_ok = True
+        has_complete_option = True  # platforms without alternative setups don't need one
         if spec.get("options"):
             choices = []
-            for title, choice in spec["options"]["choices"]:
-                vals = [_value_status(*v) for v in choice]
-                choices.append({"title": title, "fields": vals,
-                                "complete": all(v["present"] for v in vals if v["required"])})
+            for title, choice_fields in spec["options"]["choices"]:
+                choice_statuses = [_value_status(*field) for field in choice_fields]
+                is_complete = all(status["present"] for status in choice_statuses if status["required"])
+                choices.append({"title": title, "fields": choice_statuses, "complete": is_complete})
             options = {"title": spec["options"]["title"], "choices": choices}
-            options_ok = any(c["complete"] for c in choices)
-        ready = (all(v["present"] for v in values if v["required"])
-                 and all(f["present"] for f in files if f["required"]) and options_ok)
-        out.append({"id": pid, "label": spec["label"],
-                    "enabled": bool((accounts.get(pid) or {}).get("enabled")),
-                    "ready": ready, "fields": values, "files": files, "options": options})
-    return out
+            has_complete_option = any(choice["complete"] for choice in choices)
+
+        has_required_fields = all(status["present"] for status in field_statuses if status["required"])
+        has_required_files = all(file_status["present"] for file_status in files if file_status["required"])
+        ready = has_required_fields and has_required_files and has_complete_option
+
+        statuses.append({"id": platform_id, "label": spec["label"],
+                         "enabled": bool((accounts.get(platform_id) or {}).get("enabled")),
+                         "ready": ready, "fields": field_statuses, "files": files, "options": options})
+    return statuses
 
 
 PLATFORM_MODULES = {
@@ -133,10 +143,12 @@ PLATFORM_MODULES = {
 
 
 def enabled_platforms(cfg):
-    return [name for name, acc in cfg["posting"]["accounts"].items() if acc.get("enabled")]
+    return [name for name, account in cfg["posting"]["accounts"].items() if account.get("enabled")]
 
 
 def post_clip(cfg, conn, clip):
+    """Posts one clip to every enabled platform (or just logs it in dry-run
+    mode). Returns True if at least one platform accepted it."""
     logger = get_logger(cfg, "clip_forge.poster")
     platforms = enabled_platforms(cfg)
     if not platforms:
@@ -149,8 +161,8 @@ def post_clip(cfg, conn, clip):
         # silently use up a real clip
         for name in platforms:
             logger.info(f"[DRY RUN] would post '{clip['title']}' to {name}")
-        db.update_clip(conn, clip["id"], status="review",
-                        platforms_json=json.dumps({n: {"ok": True, "info": "dry_run"} for n in platforms}))
+        dry_run_results = {name: {"ok": True, "info": "dry_run"} for name in platforms}
+        db.update_clip(conn, clip["id"], status="review", platforms_json=json.dumps(dry_run_results))
         logger.info(f"{clip['id']}: dry run - nothing was uploaded, clip returned to Review")
         return False
 
@@ -165,15 +177,19 @@ def post_clip(cfg, conn, clip):
             results[name] = {"ok": False, "info": "unknown platform"}
             continue
         try:
-            mod = importlib.import_module(module_path)
-            ok, info = mod.post(cfg, clip, platform=name)
+            # Load the platform's module by name, e.g. "poster.youtube", only when
+            # it's needed - so a missing library for one platform can't break the others.
+            platform_module = importlib.import_module(module_path)
+            ok, info = platform_module.post(cfg, clip, platform=name)
             results[name] = {"ok": ok, "info": info}
             any_ok = any_ok or ok
-            level = logger.info if ok else logger.error
-            level(f"{name}: {'posted' if ok else 'FAILED'} - {info}")
-        except Exception as e:  # noqa: BLE001
-            results[name] = {"ok": False, "info": str(e)}
-            logger.error(f"{name}: exception - {e}")
+            if ok:
+                logger.info(f"{name}: posted - {info}")
+            else:
+                logger.error(f"{name}: FAILED - {info}")
+        except Exception as error:  # noqa: BLE001
+            results[name] = {"ok": False, "info": str(error)}
+            logger.error(f"{name}: exception - {error}")
 
     if any_ok:
         db.update_clip(conn, clip["id"], status="posted", posted_at=db.now(),
@@ -182,7 +198,7 @@ def post_clip(cfg, conn, clip):
         # back to Review flagged "Posting failed", so the queue moves on to the next
         # clip instead of retrying this one every day, and it can be re-approved
         # once the platform problem is fixed
-        failures = "; ".join(f"{name}: {r['info']}" for name, r in results.items())
+        failures = "; ".join(f"{name}: {result['info']}" for name, result in results.items())
         db.update_clip(conn, clip["id"], status="review", platforms_json=json.dumps(results),
                         error_message=f"every platform failed - {failures}", error_stage="post")
         logger.error(f"{clip['id']}: posting failed on every platform - moved back to Review")

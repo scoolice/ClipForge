@@ -18,17 +18,19 @@ SIGN_IN_TIMEOUT_SECONDS = 300
 
 
 def _get_service():
+    """Returns a YouTube API client, signing in first if needed: reuses the
+    saved token, refreshes it if it has expired, or opens the browser sign-in."""
     from google.auth.transport.requests import Request
     from google.oauth2.credentials import Credentials
     from google_auth_oauthlib.flow import InstalledAppFlow
     from googleapiclient.discovery import build
 
-    creds = None
+    credentials = None
     if os.path.exists(TOKEN_FILE):
-        creds = Credentials.from_authorized_user_file(TOKEN_FILE, SCOPES)
-    if not creds or not creds.valid:
-        if creds and creds.expired and creds.refresh_token:
-            creds.refresh(Request())
+        credentials = Credentials.from_authorized_user_file(TOKEN_FILE, SCOPES)
+    if not credentials or not credentials.valid:
+        if credentials and credentials.expired and credentials.refresh_token:
+            credentials.refresh(Request())
         else:
             if not os.path.exists(CLIENT_SECRET_FILE):
                 raise RuntimeError(
@@ -38,18 +40,20 @@ def _get_service():
             # Without a time limit, a sign-in that never completes (closed tab, or Google's
             # "Access blocked" page, which never redirects back) blocks this post - and every
             # other pipeline job queued behind it - until Clip Forge is restarted.
+            # port=0 lets the computer pick any free port for the sign-in to redirect back to.
             try:
-                creds = flow.run_local_server(port=0, timeout_seconds=SIGN_IN_TIMEOUT_SECONDS)
-            except Exception as e:  # noqa: BLE001 - WSGITimeoutError, or the user denying access
+                credentials = flow.run_local_server(port=0, timeout_seconds=SIGN_IN_TIMEOUT_SECONDS)
+            except Exception as error:  # noqa: BLE001 - WSGITimeoutError, or the user denying access
                 raise RuntimeError(
-                    f"YouTube sign-in wasn't completed ({e.__class__.__name__}). If Google showed "
+                    f"YouTube sign-in wasn't completed ({error.__class__.__name__}). If Google showed "
                     "'Access blocked: ... has not completed the Google verification process', add "
                     "the Google account you sign in with as a Test user (Google Cloud Console -> "
                     "Google Auth Platform -> Audience -> Test users), then post again."
-                ) from e
-        with open(TOKEN_FILE, "w", encoding="utf-8") as f:
-            f.write(creds.to_json())
-    return build("youtube", "v3", credentials=creds)
+                ) from error
+        # Save the sign-in so future posts don't need the browser.
+        with open(TOKEN_FILE, "w", encoding="utf-8") as token_file:
+            token_file.write(credentials.to_json())
+    return build("youtube", "v3", credentials=credentials)
 
 
 def connect():
@@ -59,13 +63,14 @@ def connect():
 
 
 def post(cfg, clip, platform="youtube"):
+    """Uploads the clip as a public YouTube Short. Returns (ok, video URL)."""
     from googleapiclient.http import MediaFileUpload
 
     service = _get_service()
     title = clip["title"] or clip["original_filename"]
     if "#shorts" not in title.lower():
         title = f"{title} #Shorts"
-    tags = [t.strip() for t in (clip.get("youtube_tags") or "").split(",") if t.strip()]
+    tags = [tag.strip() for tag in (clip.get("youtube_tags") or "").split(",") if tag.strip()]
 
     body = {
         "snippet": {
@@ -79,8 +84,10 @@ def post(cfg, clip, platform="youtube"):
     media = MediaFileUpload(clip["converted_path"], chunksize=-1, resumable=True, mimetype="video/mp4")
     request = service.videos().insert(part="snippet,status", body=body, media_body=media)
 
+    # A resumable upload is sent piece by piece; next_chunk() returns a response
+    # only once the whole video has arrived. (chunksize=-1 above sends it in one piece.)
     response = None
     while response is None:
-        status, response = request.next_chunk()
+        _progress, response = request.next_chunk()
     video_id = response.get("id")
     return True, f"https://youtube.com/shorts/{video_id}"

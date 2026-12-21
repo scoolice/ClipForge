@@ -27,65 +27,77 @@ hashtags or tags for any other game, even if similar games share genre conventio
 
 
 def generate_metadata(cfg, client, description, game=None, logger=None):
-    mcfg = cfg["metadata"]
-    gcfg = cfg["gemini"]
-    models = [gcfg["model"]] + list(gcfg.get("fallback_models") or [])
-    for m in models:
-        validate_model_name(m)
+    """Asks Gemini for a title, caption, hashtags and YouTube tags for a clip,
+    based on stage 2's description of it. Returns them as a dict."""
+    metadata_settings = cfg["metadata"]
+    gemini_settings = cfg["gemini"]
+    models = [gemini_settings["model"]] + list(gemini_settings.get("fallback_models") or [])
+    for model in models:
+        validate_model_name(model)
     logger = logger or get_logger(cfg, "clip_forge.stage3")
 
     # prefer the game Gemini actually detected in the clip itself (stage 2); fall back
     # to the configured default only if detection came back empty, and if that's also
     # empty, let the model infer it from the description rather than assuming one game
-    game_context = (game or "").strip() or mcfg.get("game_context", "").strip() \
-        or "unknown - infer the game from the clip description"
+    detected_game = (game or "").strip()
+    configured_game = metadata_settings.get("game_context", "").strip()
+    game_context = (detected_game
+                    or configured_game
+                    or "unknown - infer the game from the clip description")
 
     prompt = METADATA_PROMPT_TMPL.format(
         game_context=game_context,
         description=description,
-        title_max=mcfg["title_max_chars"],
-        hashtag_count=mcfg["hashtag_count"],
+        title_max=metadata_settings["title_max_chars"],
+        hashtag_count=metadata_settings["hashtag_count"],
     )
     try:
-        resp = call_with_model_fallback(
-            lambda m: client.models.generate_content(model=m, contents=[prompt]),
+        response = call_with_model_fallback(
+            lambda model: client.models.generate_content(model=model, contents=[prompt]),
             models,
-            max_retries=gcfg.get("max_retries", 3),
-            backoff_seconds=gcfg.get("retry_backoff_seconds", 5),
+            max_retries=gemini_settings.get("max_retries", 3),
+            backoff_seconds=gemini_settings.get("retry_backoff_seconds", 5),
             logger=logger, context="generate_content (metadata)",
         )
     except AllModelsOutOfQuota:
         raise
-    except Exception as e:  # noqa: BLE001
-        raise RuntimeError(f"Gemini generate_content failed for model(s) {models!r}: {e}") from e
-    text = resp.text.strip()
+    except Exception as error:  # noqa: BLE001
+        raise RuntimeError(f"Gemini generate_content failed for model(s) {models!r}: {error}") from error
+
+    # Remove a markdown code fence if Gemini added one (see stage2_analyze.analyze_clip).
+    text = response.text.strip()
     if text.startswith("```"):
         text = text.strip("`")
-        text = text.split("\n", 1)[1] if "\n" in text else text
+        if "\n" in text:
+            text = text.split("\n", 1)[1]
         if text.lower().startswith("json"):
             text = text[4:]
     return json.loads(text)
 
 
 def run(cfg, conn):
+    """Writes metadata for every analyzed clip that doesn't have a title yet.
+    Returns how many clips got metadata."""
     logger = get_logger(cfg, "clip_forge.stage3")
-    needing = [c for c in db.list_by_status(conn, "review") if not c.get("title") and c.get("description")]
+    review_clips = db.list_by_status(conn, "review")
+    needing = [clip for clip in review_clips if not clip.get("title") and clip.get("description")]
     if not needing:
         logger.info("nothing needs metadata")
         return 0
 
-    client = None
+    client = None  # created on the first clip, then reused for the rest
     processed = 0
     brand_tag = cfg["metadata"].get("brand_tag") or ""
 
-    for n, clip in enumerate(needing, 1):
+    for clip_number, clip in enumerate(needing, 1):
         clip_id = clip["id"]
-        activity.step(f"writing captions for clip {n} of {len(needing)}")
+        activity.step(f"writing captions for clip {clip_number} of {len(needing)}")
         try:
             if client is None:
                 client = _client(cfg)
             result = generate_metadata(cfg, client, clip.get("description") or "",
                                         game=clip.get("game"), logger=logger)
+            # Cut the title to the limit in case Gemini ignored it.
             title = result.get("title", "")[: cfg["metadata"]["title_max_chars"]]
             caption = result.get("caption", "")
             hashtags = " ".join(result.get("hashtags", []))
@@ -93,17 +105,20 @@ def run(cfg, conn):
                 hashtags = f"{hashtags} {brand_tag}".strip()
             youtube_tags = ", ".join(result.get("youtube_tags", []))
 
-            error_fields = {"error_message": None, "error_stage": None} \
-                if clip.get("error_stage") == "metadata" else {}
+            # Clear only a metadata error; any other error still needs attention.
+            if clip.get("error_stage") == "metadata":
+                error_fields = {"error_message": None, "error_stage": None}
+            else:
+                error_fields = {}
             db.update_clip(conn, clip_id, title=title, caption=caption,
                             hashtags=hashtags, youtube_tags=youtube_tags, **error_fields)
             logger.info(f"{clip_id}: metadata generated - '{title}'")
             processed += 1
-        except Exception as e:  # noqa: BLE001
+        except Exception as error:  # noqa: BLE001
             # flag it on the Review card - otherwise the clip just sits there with
             # blank fields and no hint why. The next pipeline run retries it too,
             # since it still has no title.
-            db.update_clip(conn, clip_id, error_message=str(e), error_stage="metadata")
-            logger.error(f"{clip_id}: metadata generation failed - {e}")
+            db.update_clip(conn, clip_id, error_message=str(error), error_stage="metadata")
+            logger.error(f"{clip_id}: metadata generation failed - {error}")
 
     return processed

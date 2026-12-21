@@ -15,6 +15,8 @@ import uuid
 import datetime
 import threading
 
+# One connection is shared by the Flask request threads and the background
+# jobs, so every query goes through this lock to keep them from interleaving.
 _lock = threading.Lock()
 
 SCHEMA = """
@@ -52,6 +54,10 @@ INDEXES = "CREATE INDEX IF NOT EXISTS idx_clips_hash ON clips(content_hash);"
 
 
 def connect(cfg):
+    """Opens the database, creating or upgrading the clips table as needed."""
+    # check_same_thread=False lets other threads use this connection (we
+    # serialize them with _lock instead). sqlite3.Row lets code read columns
+    # by name, e.g. row["status"].
     conn = sqlite3.connect(cfg["paths"]["db"], check_same_thread=False)
     conn.row_factory = sqlite3.Row
     with _lock:
@@ -67,35 +73,39 @@ def _migrate(conn):
     EXISTS only handles brand-new databases, so any column added after a user's
     first run needs an explicit ALTER TABLE here.
     """
-    existing_cols = {row[1] for row in conn.execute("PRAGMA table_info(clips)").fetchall()}
-    if "game" not in existing_cols:
+    # PRAGMA table_info returns one row per column; index 1 is the column name.
+    existing_columns = {row[1] for row in conn.execute("PRAGMA table_info(clips)").fetchall()}
+    if "game" not in existing_columns:
         conn.execute("ALTER TABLE clips ADD COLUMN game TEXT")
-    if "error_stage" not in existing_cols:
+    if "error_stage" not in existing_columns:
         conn.execute("ALTER TABLE clips ADD COLUMN error_stage TEXT")
-    if "content_hash" not in existing_cols:
+    if "content_hash" not in existing_columns:
         conn.execute("ALTER TABLE clips ADD COLUMN content_hash TEXT")
-    if "approved_at" not in existing_cols:
+    if "approved_at" not in existing_columns:
         conn.execute("ALTER TABLE clips ADD COLUMN approved_at TEXT")
-    if "queue_position" not in existing_cols:
+    if "queue_position" not in existing_columns:
         conn.execute("ALTER TABLE clips ADD COLUMN queue_position INTEGER")
     # clips queued before 1.2 have no position: number them oldest first, the order
     # they used to post in. Their last update is the best guess at when they were approved.
     unplaced = conn.execute("SELECT id FROM clips WHERE status = 'queue' AND queue_position IS NULL "
                             "ORDER BY created_at ASC").fetchall()
     if unplaced:
-        start = conn.execute("SELECT COALESCE(MAX(queue_position), 0) FROM clips "
-                             "WHERE status = 'queue'").fetchone()[0]
-        for i, row in enumerate(unplaced, start=start + 1):
+        last_position = conn.execute("SELECT COALESCE(MAX(queue_position), 0) FROM clips "
+                                     "WHERE status = 'queue'").fetchone()[0]
+        for position, row in enumerate(unplaced, start=last_position + 1):
             conn.execute("UPDATE clips SET queue_position = ?, "
-                         "approved_at = COALESCE(approved_at, updated_at) WHERE id = ?", (i, row[0]))
+                         "approved_at = COALESCE(approved_at, updated_at) WHERE id = ?", (position, row[0]))
     # versions before 1.1 marked dry-run "posts" as posted even though nothing was
     # uploaded - hand those clips back to Review (they're fully processed)
     for row in conn.execute("SELECT id, platforms_json FROM clips WHERE status = 'posted'").fetchall():
         try:
-            results = json.loads(row[1] or "{}")
+            results_by_platform = json.loads(row[1] or "{}")
         except (json.JSONDecodeError, TypeError):
             continue
-        if results and all((r or {}).get("info") == "dry_run" for r in results.values()):
+        was_only_dry_run = bool(results_by_platform) and all(
+            (result or {}).get("info") == "dry_run" for result in results_by_platform.values()
+        )
+        if was_only_dry_run:
             conn.execute("UPDATE clips SET status = 'review', posted_at = NULL, platforms_json = '{}' "
                          "WHERE id = ?", (row[0],))
     # older versions parked failures in a hidden 'error' status - make them visible
@@ -108,30 +118,37 @@ def _migrate(conn):
 
 
 def now():
+    """The current local time as text, e.g. "2026-12-20T19:00:00"."""
     return datetime.datetime.now().isoformat(timespec="seconds")
 
 
 def new_id():
+    """A random 24-character id for a new clip."""
     return uuid.uuid4().hex[:24]
 
 
 def insert_clip(conn, **fields):
+    """Adds a clip row from keyword arguments named after columns, e.g.
+    insert_clip(conn, original_filename="a.mp4", status="converting").
+    Returns the new clip's id."""
     fields.setdefault("id", new_id())
     fields.setdefault("created_at", now())
     fields.setdefault("updated_at", now())
-    cols = ", ".join(fields.keys())
-    qs = ", ".join(["?"] * len(fields))
+    column_list = ", ".join(fields.keys())
+    # One "?" per value: sqlite3 fills them in safely, so values never need quoting.
+    placeholders = ", ".join(["?"] * len(fields))
     with _lock:
-        conn.execute(f"INSERT INTO clips ({cols}) VALUES ({qs})", list(fields.values()))
+        conn.execute(f"INSERT INTO clips ({column_list}) VALUES ({placeholders})", list(fields.values()))
         conn.commit()
     return fields["id"]
 
 
 def update_clip(conn, clip_id, **fields):
+    """Sets the given columns on one clip, e.g. update_clip(conn, id, status="queue")."""
     fields["updated_at"] = now()
-    sets = ", ".join(f"{k} = ?" for k in fields.keys())
+    set_clauses = ", ".join(f"{column} = ?" for column in fields.keys())
     with _lock:
-        conn.execute(f"UPDATE clips SET {sets} WHERE id = ?", list(fields.values()) + [clip_id])
+        conn.execute(f"UPDATE clips SET {set_clauses} WHERE id = ?", list(fields.values()) + [clip_id])
         conn.commit()
 
 
@@ -162,19 +179,21 @@ def filename_status_map(conn):
     """
     with _lock:
         rows = conn.execute("SELECT original_filename, status FROM clips").fetchall()
-    return {r["original_filename"]: r["status"] for r in rows}
+    return {row["original_filename"]: row["status"] for row in rows}
 
 
 def list_by_status(conn, status, order="created_at DESC"):
+    # order is pasted into the SQL text, so it must only ever come from our own code.
     with _lock:
         rows = conn.execute(f"SELECT * FROM clips WHERE status = ? ORDER BY {order}", (status,)).fetchall()
-    return [dict(r) for r in rows]
+    return [dict(row) for row in rows]
 
 
 def counts(conn):
+    """Returns {status: number of clips} for every status in use."""
     with _lock:
         rows = conn.execute("SELECT status, COUNT(*) as n FROM clips GROUP BY status").fetchall()
-    return {r["status"]: r["n"] for r in rows}
+    return {row["status"]: row["n"] for row in rows}
 
 
 # error stages that mean the clip hasn't made it all the way through processing
@@ -187,11 +206,15 @@ def review_ready(clip):
     """True once a clip has been converted, analyzed and given captions, with no
     processing failure outstanding - i.e. it belongs on the Review tab rather
     than In Pipeline."""
+    is_converted = bool(clip.get("converted_path"))
+    is_analyzed = clip.get("score") is not None or bool(clip.get("description"))
+    has_captions = bool(clip.get("title"))
+    has_processing_error = bool(clip.get("error_message")) and clip.get("error_stage") in _UNFINISHED_ERROR_STAGES
     return (clip["status"] == "review"
-            and bool(clip.get("converted_path"))
-            and (clip.get("score") is not None or bool(clip.get("description")))
-            and bool(clip.get("title"))
-            and not (clip.get("error_message") and clip.get("error_stage") in _UNFINISHED_ERROR_STAGES))
+            and is_converted
+            and is_analyzed
+            and has_captions
+            and not has_processing_error)
 
 
 def review_and_pipeline(conn):
@@ -206,7 +229,10 @@ def review_and_pipeline(conn):
     ready, in_pipeline = [], []
     for row in rows:
         clip = dict(row)
-        (ready if review_ready(clip) else in_pipeline).append(clip)
+        if review_ready(clip):
+            ready.append(clip)
+        else:
+            in_pipeline.append(clip)
     return ready, in_pipeline
 
 
@@ -232,7 +258,7 @@ def open_errors(conn):
         rows = conn.execute(
             f"SELECT * FROM clips WHERE {_OPEN_ERROR_SQL} ORDER BY updated_at DESC"
         ).fetchall()
-    return [dict(r) for r in rows]
+    return [dict(row) for row in rows]
 
 
 _QUEUE_ORDER = "queue_position ASC, created_at ASC"
@@ -253,24 +279,31 @@ def next_queue_item(conn):
 
 def queue_end_position(conn, top=False):
     """A position just past the end of the queue, or before the start with top=True."""
-    agg = "MIN(queue_position) - 1" if top else "MAX(queue_position) + 1"
+    # Positions can go to 0 or below when clips are moved to the top; only their order matters.
+    position_sql = "MIN(queue_position) - 1" if top else "MAX(queue_position) + 1"
     with _lock:
-        row = conn.execute(f"SELECT COALESCE({agg}, 1) FROM clips WHERE status = 'queue'").fetchone()
+        row = conn.execute(f"SELECT COALESCE({position_sql}, 1) FROM clips WHERE status = 'queue'").fetchone()
     return row[0]
 
 
-def reorder_queue(conn, ids):
+def reorder_queue(conn, ordered_ids):
     """Puts the given queued clips in the given order. They keep the slots they
     already hold in the queue, so reordering the clips visible through a filter
     leaves the hidden ones where they are."""
-    queue_ids = [c["id"] for c in list_queue(conn)]
-    ids = [i for i in dict.fromkeys(ids) if i in queue_ids]
-    slots = sorted(queue_ids.index(i) for i in ids)
-    for slot, clip_id in zip(slots, ids):
+    queue_ids = [clip["id"] for clip in list_queue(conn)]
+
+    # dict.fromkeys() drops duplicate ids while keeping the order; ids that are
+    # no longer in the queue are skipped.
+    ordered_ids = [clip_id for clip_id in dict.fromkeys(ordered_ids) if clip_id in queue_ids]
+
+    # Find the slots these clips occupy now, then refill those same slots in the new order.
+    slots = sorted(queue_ids.index(clip_id) for clip_id in ordered_ids)
+    for slot, clip_id in zip(slots, ordered_ids):
         queue_ids[slot] = clip_id
+
     with _lock:
-        for pos, clip_id in enumerate(queue_ids, start=1):
-            conn.execute("UPDATE clips SET queue_position = ? WHERE id = ?", (pos, clip_id))
+        for position, clip_id in enumerate(queue_ids, start=1):
+            conn.execute("UPDATE clips SET queue_position = ? WHERE id = ?", (position, clip_id))
         conn.commit()
 
 

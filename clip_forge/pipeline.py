@@ -1,7 +1,7 @@
 """Orchestrates the full Clip Forge pipeline: convert -> analyze -> metadata -> post."""
 import sys
 
-import config as cfgmod
+import config as cfgmod  # "cfgmod" so the name "cfg" stays free for the loaded settings
 import db
 import stage1_convert
 import stage2_analyze
@@ -11,6 +11,9 @@ from logger import get_logger
 
 
 def run_all(cfg=None, conn=None):
+    """Runs stages 1-3 (convert, analyze, metadata) once and returns the clip
+    counts per status. Posting is separate (run_post) because it runs on its
+    own schedule."""
     cfg = cfg or cfgmod.load_config()
     conn = conn or db.connect(cfg)
     logger = get_logger(cfg, "clip_forge.run_all")
@@ -55,11 +58,11 @@ def run_post(cfg=None, conn=None, force=False, clip_id=None):
         return False
 
     logger.info(f"posting {clip['original_filename']} (id {clip['id']})")
-    ok = post_clip(cfg, conn, clip)
-    if ok:
+    was_posted = post_clip(cfg, conn, clip)
+    if was_posted:
         remaining = len(db.list_by_status(conn, "queue"))
         logger.info(f"POSTED {clip['id']} -> posted. {remaining} clip(s) left in the queue.")
-    return ok
+    return was_posted
 
 
 if __name__ == "__main__":
